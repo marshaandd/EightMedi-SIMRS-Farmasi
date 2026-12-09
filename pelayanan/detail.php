@@ -72,7 +72,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$lockedPrescription) throw new RuntimeException('Resep tidak ditemukan.');
                 if (in_array($lockedPrescription['status'], ['CANCELLED', 'COMPLETED'], true)) throw new RuntimeException('Resep sudah selesai atau dibatalkan.');
 
-                $itemQuery = $pdo->prepare('SELECT pi.id, pi.drug_id, pi.quantity_prescribed, d.drug_name, d.unit, d.stock_qty, d.is_active
+                $itemQuery = $pdo->prepare('SELECT pi.id, pi.drug_id, pi.quantity_prescribed, d.drug_name, d.unit, d.stock_qty, d.is_active, d.expiry_date,
+                    (d.expiry_date IS NOT NULL AND d.expiry_date < CURDATE()) AS is_expired
                     FROM prescription_items pi JOIN drugs d ON d.id = pi.drug_id
                     WHERE pi.prescription_id = :id ORDER BY d.id, pi.id FOR UPDATE');
                 $itemQuery->execute(['id' => $id]);
@@ -117,6 +118,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $amountMinor = $toMinorUnits($quantityValue);
                     $remainingMinor = $toMinorUnits($item['remaining_qty']);
                     if ((int) $item['is_active'] !== 1) throw new RuntimeException('Obat ' . $item['drug_name'] . ' sudah nonaktif dan tidak dapat diserahkan.');
+                    if ((int) $item['is_expired'] === 1) throw new RuntimeException('Obat ' . $item['drug_name'] . ' kedaluwarsa pada ' . date('d/m/Y', strtotime((string) $item['expiry_date'])) . ' dan tidak dapat diserahkan. Pisahkan dari stok layak pakai dan hubungi dokter penulis resep.');
                     if ($amountMinor > $remainingMinor) throw new RuntimeException('Jumlah ' . $item['drug_name'] . ' melebihi sisa resep (' . rx_qty($item['remaining_qty']) . ').');
 
                     $drugKey = (string) $item['drug_id'];
@@ -238,7 +240,8 @@ if (!$prescription) {
 }
 
 $itemQuery = $pdo->prepare('SELECT pi.id, pi.dose, pi.frequency, pi.usage_instruction, pi.quantity_prescribed, pi.item_notes,
-    d.id AS drug_id, d.drug_code, d.drug_name, d.unit, d.stock_qty, d.is_active,
+    d.id AS drug_id, d.drug_code, d.drug_name, d.unit, d.stock_qty, d.is_active, d.expiry_date,
+    (d.expiry_date IS NOT NULL AND d.expiry_date < CURDATE()) AS is_expired, DATEDIFF(d.expiry_date, CURDATE()) AS days_to_expiry,
     (SELECT COALESCE(SUM(di.quantity_dispensed), 0) FROM dispensing_items di WHERE di.prescription_item_id = pi.id) AS delivered_qty
     FROM prescription_items pi JOIN drugs d ON d.id = pi.drug_id
     WHERE pi.prescription_id = :id ORDER BY pi.id');
@@ -246,9 +249,12 @@ $itemQuery->execute(['id' => $id]);
 $items = $itemQuery->fetchAll();
 foreach ($items as &$item) {
     $item['remaining_qty'] = max(0, (float) $item['quantity_prescribed'] - (float) $item['delivered_qty']);
-    $item['suggested_qty'] = min((float) $item['remaining_qty'], (int) $item['is_active'] === 1 ? (float) $item['stock_qty'] : 0.0);
+    $item['is_expired'] = (int) $item['is_expired'] === 1;
+    $item['near_expiry'] = !$item['is_expired'] && $item['days_to_expiry'] !== null && (int) $item['days_to_expiry'] <= 90;
+    $item['suggested_qty'] = min((float) $item['remaining_qty'], ((int) $item['is_active'] === 1 && !$item['is_expired']) ? (float) $item['stock_qty'] : 0.0);
 }
 unset($item);
+$expiredItems = array_values(array_filter($items, static fn (array $row): bool => $row['is_expired'] && (float) $row['remaining_qty'] > 0.00001));
 
 $historyQuery = $pdo->prepare('SELECT ds.id AS dispensing_id, ds.dispensing_number, ds.dispensed_at, ds.notes AS dispensing_notes,
     u.full_name AS served_by_name, di.quantity_dispensed, pi.dose, d.drug_name, d.unit
@@ -272,6 +278,7 @@ rx_render_start('Detail resep', 'Periksa rincian obat, pantau sisa resep, dan ca
 ?>
 <div class="rx-action-row rx-subnav"><a class="quiet-button" href="index.php">← Kembali ke antrean resep</a><span class="rx-status <?= e(rx_status_class($prescription['status'])) ?>"><?= e(rx_status_label($prescription['status'])) ?></span></div>
 <?php if ($errors): ?><div class="form-errors rx-detail-errors"><?php foreach (array_unique($errors) as $error): ?><p><?= e($error) ?></p><?php endforeach; ?></div><?php endif; ?>
+<?php if ($expiredItems && $canDispense): ?><div class="form-errors rx-detail-errors"><p><strong>Perhatian:</strong> resep ini memuat obat yang sudah kedaluwarsa dan tidak dapat diserahkan (<?= e(implode(', ', array_column($expiredItems, 'drug_name'))) ?>). Hubungi dokter penulis resep untuk pengganti.</p></div><?php endif; ?>
 <section class="rx-detail-hero">
     <div><p class="section-kicker">NOMOR RESEP</p><h2><?= e($prescription['prescription_number']) ?></h2><p><?= e(rx_datetime($prescription['prescription_date'])) ?> · Kunjungan <?= e($prescription['visit_number']) ?></p></div>
     <div class="rx-detail-total"><span>Total diserahkan</span><strong><?= rx_qty($totalDelivered) ?> <small>/ <?= rx_qty($totalPrescribed) ?></small></strong><div class="rx-progress"><span style="width:<?= $totalPrescribed > 0 ? min(100, ($totalDelivered / $totalPrescribed) * 100) : 0 ?>%"></span></div></div>
@@ -319,7 +326,7 @@ rx_render_start('Detail resep', 'Periksa rincian obat, pantau sisa resep, dan ca
             <td><?= rx_qty($item['quantity_prescribed']) ?> <?= e($item['unit']) ?></td>
             <td><?= rx_qty($item['delivered_qty']) ?> <?= e($item['unit']) ?></td>
             <td><strong class="<?= (float) $item['remaining_qty'] > 0 ? 'rx-remaining' : 'rx-done' ?>"><?= rx_qty($item['remaining_qty']) ?></strong> <?= e($item['unit']) ?></td>
-            <td><?= rx_qty($item['stock_qty']) ?> <?= e($item['unit']) ?><?= (int) $item['is_active'] !== 1 ? ' · nonaktif' : '' ?></td>
+            <td><?= rx_qty($item['stock_qty']) ?> <?= e($item['unit']) ?><?= (int) $item['is_active'] !== 1 ? ' · nonaktif' : '' ?><?php if ($item['is_expired']): ?><br><span class="date-expired">Kedaluwarsa <?= e(date('d/m/Y', strtotime((string) $item['expiry_date']))) ?></span><?php elseif ($item['near_expiry']): ?><br><span class="date-soon">Kedaluwarsa <?= e(date('d/m/Y', strtotime((string) $item['expiry_date']))) ?> (<?= (int) $item['days_to_expiry'] ?> hari lagi)</span><?php endif; ?></td>
         </tr>
     <?php endforeach; ?>
     </tbody></table></div>
@@ -333,7 +340,7 @@ rx_render_start('Detail resep', 'Periksa rincian obat, pantau sisa resep, dan ca
             <?php foreach ($items as $item): $maxQty = (float) $item['suggested_qty']; ?>
             <div class="rx-dispense-row">
                 <div class="rx-dispense-drug"><strong><?= e($item['drug_name']) ?></strong><span>Sisa resep <?= rx_qty($item['remaining_qty']) ?> <?= e($item['unit']) ?> · stok <?= rx_qty($item['stock_qty']) ?> <?= e($item['unit']) ?></span></div>
-                <label class="field"><span>Jumlah diserahkan</span><input type="number" name="quantity[<?= (int) $item['id'] ?>]" min="0" max="<?= e(number_format($maxQty, 2, '.', '')) ?>" step="0.01" value="<?= e(array_key_exists((string) $item['id'], $dispenseValues) ? (string) $dispenseValues[(string) $item['id']] : number_format($maxQty, 2, '.', '')) ?>" <?= $maxQty <= 0 ? 'disabled' : '' ?>><small><?= $maxQty <= 0 ? 'Tidak ada stok tersedia atau sisa resep sudah terpenuhi.' : 'Maksimal ' . rx_qty($maxQty) . ' ' . e($item['unit']) . ' pada transaksi ini.' ?></small></label>
+                <label class="field"><span>Jumlah diserahkan</span><input type="number" name="quantity[<?= (int) $item['id'] ?>]" min="0" max="<?= e(number_format($maxQty, 2, '.', '')) ?>" step="0.01" value="<?= e(array_key_exists((string) $item['id'], $dispenseValues) ? (string) $dispenseValues[(string) $item['id']] : number_format($maxQty, 2, '.', '')) ?>" <?= $maxQty <= 0 ? 'disabled' : '' ?>><small><?php if ($item['is_expired']): ?>Obat kedaluwarsa pada <?= e(date('d/m/Y', strtotime((string) $item['expiry_date']))) ?>, tidak dapat diserahkan.<?php elseif ($maxQty <= 0): ?>Tidak ada stok tersedia atau sisa resep sudah terpenuhi.<?php else: ?>Maksimal <?= rx_qty($maxQty) ?> <?= e($item['unit']) ?> pada transaksi ini.<?= $item['near_expiry'] ? ' Perhatian: kedaluwarsa dalam ' . (int) $item['days_to_expiry'] . ' hari, periksa kondisi fisik obat.' : '' ?><?php endif; ?></small></label>
             </div>
             <?php endforeach; ?>
         </div>
