@@ -123,7 +123,7 @@ if ($jenis === 'stok') {
     if ($kondisi === 'habis') $where[] = 'd.stock_qty <= 0';
     if ($kondisi === 'menipis') $where[] = 'd.stock_qty > 0 AND d.stock_qty <= d.minimum_stock';
     if ($kondisi === 'aman') $where[] = 'd.stock_qty > d.minimum_stock';
-    if ($kondisi === 'kedaluwarsa') $where[] = 'd.expiry_date IS NOT NULL AND d.expiry_date BETWEEN CURRENT_DATE AND DATE_ADD(CURRENT_DATE, INTERVAL 90 DAY)';
+    if ($kondisi === 'kedaluwarsa') $where[] = 'd.expiry_date IS NOT NULL AND d.expiry_date <= DATE_ADD(CURRENT_DATE, INTERVAL 90 DAY)';
     $sql = "SELECT d.drug_code AS kode, d.drug_name AS obat, COALESCE(c.category_name, 'Tanpa kategori') AS kategori,
         d.stock_qty AS stok, d.unit AS satuan, d.minimum_stock AS minimum, d.unit_price AS harga, d.expiry_date AS kedaluwarsa,
         CASE WHEN d.stock_qty <= 0 THEN 'Habis' WHEN d.stock_qty <= d.minimum_stock THEN 'Menipis' ELSE 'Aman' END AS kondisi
@@ -319,7 +319,7 @@ $csvUrl = 'index.php?' . http_build_query($csvParams);
             <label class="report-filter-field"><span>Sampai tanggal</span><input type="date" name="sampai" value="<?= e($sampai) ?>"></label>
             <label class="report-search-field"><span>Cari data</span><input type="search" name="q" value="<?= e($keyword) ?>" placeholder="Cari kode, nama obat, pasien, atau nomor..."></label>
             <?php if ($jenis === 'stok'): ?>
-                <label class="report-filter-field report-select-field"><span>Kondisi stok</span><select name="kondisi"><option value="semua" <?= $kondisi === 'semua' ? 'selected' : '' ?>>Semua kondisi</option><option value="habis" <?= $kondisi === 'habis' ? 'selected' : '' ?>>Habis</option><option value="menipis" <?= $kondisi === 'menipis' ? 'selected' : '' ?>>Menipis</option><option value="aman" <?= $kondisi === 'aman' ? 'selected' : '' ?>>Aman</option><option value="kedaluwarsa" <?= $kondisi === 'kedaluwarsa' ? 'selected' : '' ?>>Kedaluwarsa ≤ 90 hari</option></select></label>
+                <label class="report-filter-field report-select-field"><span>Kondisi stok</span><select name="kondisi"><option value="semua" <?= $kondisi === 'semua' ? 'selected' : '' ?>>Semua kondisi</option><option value="habis" <?= $kondisi === 'habis' ? 'selected' : '' ?>>Habis</option><option value="menipis" <?= $kondisi === 'menipis' ? 'selected' : '' ?>>Menipis</option><option value="aman" <?= $kondisi === 'aman' ? 'selected' : '' ?>>Aman</option><option value="kedaluwarsa" <?= $kondisi === 'kedaluwarsa' ? 'selected' : '' ?>>Sudah atau akan kedaluwarsa ≤ 90 hari</option></select></label>
             <?php elseif ($jenis === 'mutasi'): ?>
                 <label class="report-filter-field report-select-field"><span>Jenis mutasi</span><select name="arah"><option value="semua" <?= $arah === 'semua' ? 'selected' : '' ?>>Semua mutasi</option><option value="masuk" <?= $arah === 'masuk' ? 'selected' : '' ?>>Stok masuk</option><option value="keluar" <?= $arah === 'keluar' ? 'selected' : '' ?>>Stok keluar</option></select></label>
             <?php elseif ($jenis === 'resep'): ?>

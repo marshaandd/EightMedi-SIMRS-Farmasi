@@ -15,6 +15,19 @@ Pengujian ini dilakukan setelah paket rilis dipasang pada XAMPP. Skenario transa
 | STK-07 | Pembatalan resep | Resep berstatus batal dan tidak menghapus histori transaksi sebelumnya |
 | STK-08 | Dua proses bersamaan | Penguncian baris dan transaksi mencegah stok minus |
 
+## A2. Kedaluwarsa saat penyerahan
+
+Skenario ini memakai obat uji dari `database/seed_simulasi.sql`: `OBT-SIM1` (sudah kedaluwarsa) dan `OBT-SIM2` (kedaluwarsa dalam 90 hari).
+
+| ID | Skenario | Hasil yang diharapkan |
+|---|---|---|
+| EXP-01 | Buka resep yang berisi obat kedaluwarsa | Banner peringatan tampil, kolom stok menandai tanggal kedaluwarsa, dan input jumlah penyerahan nonaktif |
+| EXP-02 | Kirim penyerahan obat kedaluwarsa (termasuk lewat permintaan POST langsung) | Ditolak dengan pesan kedaluwarsa, stok tidak berubah, tidak ada penyerahan atau mutasi tercatat |
+| EXP-03 | Resep berisi obat kedaluwarsa dan obat layak pakai, keduanya dikirim | Seluruh transaksi ditolak (atomik), stok obat layak pakai tidak berubah |
+| EXP-04 | Resep yang sama, hanya obat layak pakai diserahkan | Berhasil, status resep menjadi diserahkan sebagian, stok dan mutasi OUT benar |
+| EXP-05 | Obat dengan kedaluwarsa dalam 90 hari | Peringatan "hari lagi" tampil, penyerahan tetap diperbolehkan |
+| EXP-06 | Laporan stok, kondisi "Sudah atau akan kedaluwarsa ≤ 90 hari" | Obat yang sudah kedaluwarsa dan yang hampir kedaluwarsa tampil, obat aman tidak |
+
 ## B. Keamanan autentikasi
 
 | ID | Skenario | Hasil yang diharapkan |
