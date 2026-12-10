@@ -31,6 +31,14 @@ Skenario ini memakai data dari `database/seed_simulasi.sql`: Cefixime `OBT-021` 
 | EXP-08 | Buat resep, buka daftar obat | Obat kedaluwarsa berlabel "KEDALUWARSA" dan yang hampir kedaluwarsa berlabel "segera kedaluwarsa" beserta tanggalnya |
 | EXP-09 | Laporan stok, kolom Kedaluwarsa | Penanda "Lewat" atau "Segera" tampil di layar, dan ekspor CSV tidak berubah |
 
+## A3. Keterbacaan tampilan
+
+| ID | Skenario | Hasil yang diharapkan |
+|---|---|---|
+| UI-01 | Buka Master obat, Pelayanan resep (daftar dan detail), Persediaan, dan Laporan pada lebar layar 1280 dan 1366 piksel | Teks isi tabel, tombol, dan kolom isian terbaca jelas, tidak ada teks yang terpotong atau saling menimpa |
+| UI-02 | Tampilkan Laporan stok dengan semua kolom | Tabel tidak menyebabkan halaman bergeser ke samping di luar area tabel |
+| UI-03 | Setelah memperbarui file CSS, muat ulang halaman dengan Ctrl+F5 | Ukuran tulisan baru tampil (tanpa muat ulang paksa, browser dapat masih memakai CSS lama dari cache) |
+
 ## B. Keamanan autentikasi
 
 | ID | Skenario | Hasil yang diharapkan |
