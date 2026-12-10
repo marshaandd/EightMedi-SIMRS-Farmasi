@@ -13,11 +13,13 @@ try {
         'patients' => (int) db()->query('SELECT COUNT(*) FROM patients')->fetchColumn(),
         'prescriptions' => (int) db()->query('SELECT COUNT(*) FROM prescriptions')->fetchColumn(),
         'low_stock' => (int) db()->query('SELECT COUNT(*) FROM drugs WHERE is_active = 1 AND stock_qty <= minimum_stock')->fetchColumn(),
+        'expired' => (int) db()->query('SELECT COUNT(*) FROM drugs WHERE is_active = 1 AND expiry_date IS NOT NULL AND expiry_date < CURDATE()')->fetchColumn(),
+        'near_expiry' => (int) db()->query('SELECT COUNT(*) FROM drugs WHERE is_active = 1 AND expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 90 DAY)')->fetchColumn(),
     ];
     $dbStatus = 'Terhubung';
 } catch (PDOException $exception) {
     error_log($exception->getMessage());
-    $counts = ['drugs' => 0, 'patients' => 0, 'prescriptions' => 0, 'low_stock' => 0];
+    $counts = ['drugs' => 0, 'patients' => 0, 'prescriptions' => 0, 'low_stock' => 0, 'expired' => 0, 'near_expiry' => 0];
     $dbStatus = 'Perlu pemeriksaan';
 }
 ?>
@@ -103,6 +105,11 @@ try {
             <div class="summary-top"><span>Perlu perhatian stok</span><span class="summary-icon icon-amber">!</span></div>
             <strong><?= number_format($counts['low_stock'], 0, ',', '.') ?></strong>
             <small>Stok di bawah batas minimum</small>
+        </article>
+        <article class="summary-card summary-card-warn">
+            <div class="summary-top"><span>Obat kedaluwarsa</span><span class="summary-icon icon-amber">!</span></div>
+            <strong><?= number_format($counts['expired'], 0, ',', '.') ?></strong>
+            <small>Sudah lewat · <?= number_format($counts['near_expiry'], 0, ',', '.') ?> lagi dalam 90 hari</small>
         </article>
     </section>
 
