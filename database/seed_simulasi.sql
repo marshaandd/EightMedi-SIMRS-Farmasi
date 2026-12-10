@@ -1,313 +1,812 @@
--- EightMedi - Data SIMULASI untuk uji coba alur (lokal saja)
--- Prasyarat: schema.sql dan seed_demo.sql sudah diimport ke database simrs_farmasi.
--- Isi: obat uji (kedaluwarsa & hampir kedaluwarsa), 3 penerimaan obat, 8 pasien,
---      6 kunjungan, 6 resep (PENDING, IN_PROCESS, PARTIALLY_DISPENSED, COMPLETED,
---      CANCELLED), 3 penyerahan, beserta mutasi stok (ledger) yang konsisten.
--- Semua data FIKTIF. Jangan dipakai di hosting publik.
--- JALANKAN SEKALI. Jika dijalankan lagi, perintah pertama gagal (nomor penerimaan
--- sudah ada) sehingga tidak ada data ganda dan stok tidak berubah dua kali.
--- Untuk mengulang dari awal: kosongkan database, lalu import ulang schema.sql,
--- seed_demo.sql, dan file ini.
+-- EightMedi - Data SIMULASI versi 2 (khusus lingkungan lokal)
+--
+-- Tujuan : meniru kondisi lapangan agar alur resep, penyerahan, stok, dan laporan dapat
+--          didemonstrasikan dengan data yang menyerupai operasional rumah sakit.
+-- Prasyarat: database BARU yang hanya berisi schema.sql dan seed_demo.sql.
+-- Isi    : 7 obat tambahan (nama generik umum), 64 pasien fiktif, 76 kunjungan, 72 resep dengan
+--          berbagai status, 18 penerimaan dari pemasok (33 baris), 68 penyerahan, dan
+--          143 mutasi stok yang konsisten dengan stok akhir.
+-- Waktu  : tanggal transaksi tersebar sekitar 60 hari sebelum 9 Desember 2026 (acuan "hari ini").
+--          Tanggal kedaluwarsa dua obat tambahan dibuat relatif terhadap tanggal impor
+--          (Cefixime sudah kedaluwarsa, Salbutamol segera kedaluwarsa).
+-- Catatan: semua nama pasien dan data transaksi FIKTIF. Nama obat memakai nama generik,
+--          tetapi dosis, aturan pakai, dan pola resep belum divalidasi apoteker.
+--          Harga adalah harga referensi simulasi. JANGAN dipakai pada hosting publik.
+--
+-- JALANKAN SEKALI. Jika database sudah berisi pasien, resep, atau penerimaan (termasuk dari
+-- versi lama file ini), perintah penjaga di bawah menghentikan import dengan pesan
+-- "Duplicate entry '1' for key 'PRIMARY'". Untuk mengulang: hapus database, buat ulang,
+-- lalu import schema.sql, seed_demo.sql, dan file ini.
 
 SET NAMES utf8mb4;
-START TRANSACTION;
+CREATE TEMPORARY TABLE sim_guard (k INT PRIMARY KEY);
+INSERT INTO sim_guard SELECT 1;
+INSERT INTO sim_guard SELECT 1 FROM patients LIMIT 1;
+INSERT INTO sim_guard SELECT 1 FROM prescriptions LIMIT 1;
+INSERT INTO sim_guard SELECT 1 FROM purchases LIMIT 1;
 
+START TRANSACTION;
 SET @uid = (SELECT id FROM users WHERE username = 'adminfarmasi' LIMIT 1);
 
--- 0. Penjaga: gagal jika simulasi sudah pernah diimport.
-INSERT INTO purchases (receipt_number, supplier_id, received_at, received_by, notes)
-SELECT 'SIM-RCV-001', s.id, DATE_SUB(NOW(), INTERVAL 14 DAY), @uid, 'Penerimaan simulasi'
-FROM suppliers s WHERE s.supplier_name = 'PT Sehat Farma Nusantara (DEMO)';
-
--- 1. Obat uji khusus untuk menguji pengecekan kedaluwarsa dan peringatan stok.
-INSERT IGNORE INTO drugs
-(drug_code, drug_name, category_id, dosage_form, strength, unit, unit_price, stock_qty, minimum_stock, expiry_date, description, is_active)
-SELECT v.drug_code, v.drug_name, c.id, 'Tablet', 'Standar', 'tablet', 500.00, 0.00, 20.00, v.expiry_date,
-       'Obat uji SIMULASI (bukan obat nyata).', 1
+-- 1. Kategori dan obat tambahan
+INSERT IGNORE INTO drug_categories (category_name, description, is_active) VALUES
+('Obat Saluran Napas', 'Kategori simulasi.', 1),
+('Antilipid', 'Kategori simulasi.', 1),
+('Obat Mata', 'Kategori simulasi.', 1);
+INSERT IGNORE INTO drugs (drug_code, drug_name, category_id, dosage_form, strength, unit, unit_price, stock_qty, minimum_stock, expiry_date, description, is_active)
+SELECT v.drug_code, v.drug_name, c.id, v.dosage_form, v.strength, v.unit, v.unit_price, 0.00, v.minimum_stock, v.expiry_date, 'Data simulasi.', 1
 FROM (
-    SELECT 'OBT-SIM1' AS drug_code, 'Vitamin Uji Kedaluwarsa (SIMULASI)' AS drug_name, '2026-01-31' AS expiry_date
-    UNION ALL SELECT 'OBT-SIM2', 'Vitamin Uji Hampir Kedaluwarsa (SIMULASI)', '2027-01-15'
+    SELECT 'OBT-021' AS drug_code, 'Cefixime' AS drug_name, 'Antibiotik' AS category_name, 'Kapsul' AS dosage_form, '100 mg' AS strength, 'kapsul' AS unit, 3500.00 AS unit_price, 30.00 AS minimum_stock, DATE_SUB(CURDATE(), INTERVAL 45 DAY) AS expiry_date
+    UNION ALL
+    SELECT 'OBT-022' AS drug_code, 'Salbutamol' AS drug_name, 'Obat Saluran Napas' AS category_name, 'Tablet' AS dosage_form, '2 mg' AS strength, 'tablet' AS unit, 400.00 AS unit_price, 50.00 AS minimum_stock, DATE_ADD(CURDATE(), INTERVAL 38 DAY) AS expiry_date
+    UNION ALL
+    SELECT 'OBT-023' AS drug_code, 'Ambroxol' AS drug_name, 'Obat Saluran Napas' AS category_name, 'Tablet' AS dosage_form, '30 mg' AS strength, 'tablet' AS unit, 600.00 AS unit_price, 50.00 AS minimum_stock, '2028-03-31' AS expiry_date
+    UNION ALL
+    SELECT 'OBT-024' AS drug_code, 'Simvastatin' AS drug_name, 'Antilipid' AS category_name, 'Tablet' AS dosage_form, '20 mg' AS strength, 'tablet' AS unit, 1300.00 AS unit_price, 50.00 AS minimum_stock, '2028-02-29' AS expiry_date
+    UNION ALL
+    SELECT 'OBT-025' AS drug_code, 'Chloramphenicol tetes mata' AS drug_name, 'Obat Mata' AS category_name, 'Tetes mata' AS dosage_form, '0,5% (5 ml)' AS strength, 'botol' AS unit, 15000.00 AS unit_price, 10.00 AS minimum_stock, '2027-10-31' AS expiry_date
+    UNION ALL
+    SELECT 'OBT-026' AS drug_code, 'Natrium diklofenak' AS drug_name, 'Analgesik & Antipiretik' AS category_name, 'Tablet' AS dosage_form, '50 mg' AS strength, 'tablet' AS unit, 900.00 AS unit_price, 50.00 AS minimum_stock, '2028-01-31' AS expiry_date
+    UNION ALL
+    SELECT 'OBT-027' AS drug_code, 'Sulfas ferosus' AS drug_name, 'Vitamin & Suplemen' AS category_name, 'Tablet' AS dosage_form, '200 mg' AS strength, 'tablet' AS unit, 500.00 AS unit_price, 100.00 AS minimum_stock, '2028-04-30' AS expiry_date
 ) AS v
-INNER JOIN drug_categories c ON c.category_name = 'Vitamin & Suplemen';
+INNER JOIN drug_categories c ON c.category_name = v.category_name;
 
--- 2. Penerimaan obat dari pemasok (purchases, purchase_items, mutasi IN, stok bertambah).
-INSERT INTO purchase_items (purchase_id, drug_id, quantity_received, notes)
-SELECT p.id, d.id, v.q, 'Data simulasi'
-FROM (
-    SELECT 'OBT-001' AS c, 500 AS q
-    UNION ALL SELECT 'OBT-002' AS c, 200 AS q
-    UNION ALL SELECT 'OBT-003' AS c, 300 AS q
-    UNION ALL SELECT 'OBT-005' AS c, 200 AS q
-    UNION ALL SELECT 'OBT-010' AS c, 300 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN purchases p ON p.receipt_number = 'SIM-RCV-001';
+-- 2. Pasien
+INSERT INTO patients (medical_record_no, nik, full_name, gender, birth_date, address, phone, is_active, created_by, created_at) VALUES
+('RM-2026-0001', NULL, 'Heri Wulandari', 'L', '1971-12-06', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-15 08:40:16'),
+('RM-2026-0002', NULL, 'Citra Utami', 'P', '1975-10-18', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-11 11:22:16'),
+('RM-2026-0003', NULL, 'Reza Handayani', 'L', '1960-09-07', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-13 08:27:13'),
+('RM-2026-0004', NULL, 'Taufik Setiawan', 'L', '1956-04-11', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-12 12:15:12'),
+('RM-2026-0005', NULL, 'Rizki Susanto', 'L', '1951-10-07', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-14 13:29:55'),
+('RM-2026-0006', NULL, 'Sutrisno Susanto', 'L', '1964-01-15', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-11 12:42:16'),
+('RM-2026-0007', NULL, 'Naufal Puspitasari', 'L', '1973-04-05', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-12 12:25:29'),
+('RM-2026-0008', NULL, 'Slamet Saputra', 'L', '1952-02-18', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-13 09:33:17'),
+('RM-2026-0009', NULL, 'Ilham Safitri', 'L', '1972-09-23', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-15 10:36:12'),
+('RM-2026-0010', NULL, 'Rani Maharani', 'P', '1971-06-30', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-14 10:10:24'),
+('RM-2026-0011', NULL, 'Yuni Ramadhan', 'P', '1956-06-07', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-13 08:08:51'),
+('RM-2026-0012', NULL, 'Galih Utami', 'L', '1968-03-25', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-11 11:04:33'),
+('RM-2026-0013', NULL, 'Yuni Anggraini', 'P', '1968-04-06', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-27 07:38:10'),
+('RM-2026-0014', NULL, 'Putri Setiawan', 'P', '1970-03-20', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-13 11:57:36'),
+('RM-2026-0015', NULL, 'Arif Wahyudi', 'L', '1963-11-17', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-03 08:01:31'),
+('RM-2026-0016', NULL, 'Maya Wulandari', 'P', '1961-04-07', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-05 13:18:33'),
+('RM-2026-0017', NULL, 'Putri Hidayat', 'P', '1976-06-26', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-13 13:26:45'),
+('RM-2026-0018', NULL, 'Bambang Kurniawan', 'L', '1960-09-03', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-07 10:35:26'),
+('RM-2026-0019', NULL, 'Zahra Saputra', 'P', '1961-05-07', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-30 12:27:27'),
+('RM-2026-0020', NULL, 'Eko Anggraini', 'L', '1980-10-24', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-23 10:19:07'),
+('RM-2026-0021', NULL, 'Ratna Purnomo', 'P', '1996-01-09', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-20 08:29:06'),
+('RM-2026-0022', NULL, 'Zahra Safitri', 'P', '1995-09-25', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-12 09:35:44'),
+('RM-2026-0023', NULL, 'Dimas Puspitasari', 'L', '2006-12-07', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-14 09:46:10'),
+('RM-2026-0024', NULL, 'Andi Pratama', 'L', '1964-09-21', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-07 12:08:52'),
+('RM-2026-0025', NULL, 'Salsa Safitri', 'P', '1990-09-05', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-25 12:30:21'),
+('RM-2026-0026', NULL, 'Nia Rahayu', 'P', '1992-02-28', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-18 13:06:19'),
+('RM-2026-0027', NULL, 'Hadi Nugroho', 'L', '1988-08-07', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-16 09:42:32'),
+('RM-2026-0028', NULL, 'Ayu Gunawan', 'P', '1998-09-14', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-01 10:30:16'),
+('RM-2026-0029', NULL, 'Galih Susanto', 'L', '2017-12-04', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-24 09:24:53'),
+('RM-2026-0030', NULL, 'Sri Ramadhan', 'P', '2017-10-11', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-15 08:22:44'),
+('RM-2026-0031', NULL, 'Putri Santoso', 'P', '2017-08-10', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-29 12:06:50'),
+('RM-2026-0032', NULL, 'Dian Nasution', 'P', '2021-03-18', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-04 10:35:45'),
+('RM-2026-0033', NULL, 'Agus Wulandari', 'L', '2022-12-27', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-08 11:09:07'),
+('RM-2026-0034', NULL, 'Arif Nasution', 'L', '2023-06-20', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-04 07:43:58'),
+('RM-2026-0035', NULL, 'Taufik Susanto', 'L', '2017-05-31', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-18 10:05:12'),
+('RM-2026-0036', NULL, 'Fahri Nugroho', 'L', '1967-04-11', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-17 08:28:59'),
+('RM-2026-0037', NULL, 'Hendra Nasution', 'L', '1979-10-13', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-23 10:48:32'),
+('RM-2026-0038', NULL, 'Rani Anggraini', 'P', '1993-07-20', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-05 12:48:18'),
+('RM-2026-0039', NULL, 'Fahri Setiawan', 'L', '1984-02-01', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-11 13:10:19'),
+('RM-2026-0040', NULL, 'Imam Gunawan', 'L', '1959-09-26', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-01 07:49:02'),
+('RM-2026-0041', NULL, 'Wati Purnomo', 'P', '1958-05-01', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-28 07:59:19'),
+('RM-2026-0042', NULL, 'Fajar Maulana', 'L', '1996-07-16', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-26 10:19:19'),
+('RM-2026-0043', NULL, 'Putri Puspitasari', 'P', '1993-04-11', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-24 11:43:48'),
+('RM-2026-0044', NULL, 'Rudi Susanto', 'L', '1970-01-28', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-25 10:01:22'),
+('RM-2026-0045', NULL, 'Dafa Wulandari', 'L', '1980-02-24', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-23 10:02:57'),
+('RM-2026-0046', NULL, 'Rafi Hidayat', 'L', '1972-08-20', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-11 09:09:23'),
+('RM-2026-0047', NULL, 'Dian Rahayu', 'P', '2002-11-17', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-23 13:08:34'),
+('RM-2026-0048', NULL, 'Zahra Hakim', 'P', '1996-08-23', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-04 12:21:26'),
+('RM-2026-0049', NULL, 'Nur Maharani', 'P', '1995-04-12', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-29 07:51:10'),
+('RM-2026-0050', NULL, 'Maya Fauzi', 'P', '1989-09-29', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-28 12:55:20'),
+('RM-2026-0051', NULL, 'Ratna Safitri', 'P', '1989-03-09', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-25 11:52:48'),
+('RM-2026-0052', NULL, 'Dian Nugroho', 'P', '1994-01-02', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-30 08:19:43'),
+('RM-2026-0053', NULL, 'Eka Rahayu', 'P', '1968-01-29', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-14 10:15:56'),
+('RM-2026-0054', NULL, 'Wati Maharani', 'P', '1999-11-14', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-17 11:56:45'),
+('RM-2026-0055', NULL, 'Yoga Permata', 'L', '2017-09-05', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-18 07:49:32'),
+('RM-2026-0056', NULL, 'Putri Handayani', 'P', '2021-08-31', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-10-21 08:58:25'),
+('RM-2026-0057', NULL, 'Ratna Setiawan', 'P', '1981-01-02', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-07 08:58:22'),
+('RM-2026-0058', NULL, 'Arif Susanto', 'L', '2006-05-31', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-08 13:19:30'),
+('RM-2026-0059', NULL, 'Fitri Purnomo', 'P', '2018-05-23', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-08 11:54:37'),
+('RM-2026-0060', NULL, 'Dedi Wulandari', 'L', '1979-05-16', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-08 10:49:28'),
+('RM-2026-0061', NULL, 'Joni Gunawan', 'L', '2005-09-19', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-27 11:27:33'),
+('RM-2026-0062', NULL, 'Wati Utami', 'P', '1997-11-28', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-09 09:58:09'),
+('RM-2026-0063', NULL, 'Mega Lestari', 'P', '1968-08-27', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-11-19 09:36:04'),
+('RM-2026-0064', NULL, 'Aisyah Hasibuan', 'P', '1975-08-12', 'Alamat fiktif (data simulasi)', NULL, 1, @uid, '2026-12-01 09:37:28');
 
-INSERT INTO stock_movements (drug_id, movement_type, quantity, stock_before, stock_after, purchase_item_id, notes, created_by)
-SELECT pi.drug_id, 'IN', pi.quantity_received, d.stock_qty, d.stock_qty + pi.quantity_received, pi.id, 'Penerimaan SIM-RCV-001 (simulasi)', @uid
-FROM purchase_items pi
-INNER JOIN purchases p ON p.id = pi.purchase_id AND p.receipt_number = 'SIM-RCV-001'
-INNER JOIN drugs d ON d.id = pi.drug_id;
+-- 3. Penerimaan obat dari pemasok
+INSERT INTO purchases (receipt_number, supplier_id, received_at, received_by, notes) VALUES
+('TRM-20251104-093003-F4F3', (SELECT id FROM suppliers WHERE supplier_name = 'CV Medika Persada (DEMO)'), '2025-11-04 09:30:03', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20260113-093057-7ECB', (SELECT id FROM suppliers WHERE supplier_name = 'PT Prima Medis Indonesia (DEMO)'), '2026-01-13 09:30:57', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20260925-091117-2475', (SELECT id FROM suppliers WHERE supplier_name = 'CV Medika Persada (DEMO)'), '2026-09-25 09:11:17', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20260925-091217-DE56', (SELECT id FROM suppliers WHERE supplier_name = 'CV Sumber Sehat (DEMO)'), '2026-09-25 09:12:17', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20260925-091317-03EE', (SELECT id FROM suppliers WHERE supplier_name = 'PT Farmasi Sentosa (DEMO)'), '2026-09-25 09:13:17', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20260925-091417-881E', (SELECT id FROM suppliers WHERE supplier_name = 'PT Sehat Farma Nusantara (DEMO)'), '2026-09-25 09:14:17', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261002-094901-F9D0', (SELECT id FROM suppliers WHERE supplier_name = 'CV Sumber Sehat (DEMO)'), '2026-10-02 09:49:01', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261002-094301-B14E', (SELECT id FROM suppliers WHERE supplier_name = 'PT Farmasi Sentosa (DEMO)'), '2026-10-02 09:43:01', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261002-094401-E2F8', (SELECT id FROM suppliers WHERE supplier_name = 'PT Prima Medis Indonesia (DEMO)'), '2026-10-02 09:44:01', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261002-094501-2B5F', (SELECT id FROM suppliers WHERE supplier_name = 'PT Sehat Farma Nusantara (DEMO)'), '2026-10-02 09:45:01', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261009-093628-F684', (SELECT id FROM suppliers WHERE supplier_name = 'CV Medika Persada (DEMO)'), '2026-10-09 09:36:28', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261009-093728-4436', (SELECT id FROM suppliers WHERE supplier_name = 'CV Sumber Sehat (DEMO)'), '2026-10-09 09:37:28', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261009-093828-BF05', (SELECT id FROM suppliers WHERE supplier_name = 'PT Farmasi Sentosa (DEMO)'), '2026-10-09 09:38:28', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261009-093928-8729', (SELECT id FROM suppliers WHERE supplier_name = 'PT Prima Medis Indonesia (DEMO)'), '2026-10-09 09:39:28', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261023-090757-1271', (SELECT id FROM suppliers WHERE supplier_name = 'CV Sumber Sehat (DEMO)'), '2026-10-23 09:07:57', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261030-090456-E60B', (SELECT id FROM suppliers WHERE supplier_name = 'PT Farmasi Sentosa (DEMO)'), '2026-10-30 09:04:56', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261106-091310-577C', (SELECT id FROM suppliers WHERE supplier_name = 'CV Sumber Sehat (DEMO)'), '2026-11-06 09:13:10', @uid, 'Penerimaan barang dari pemasok'),
+('TRM-20261106-091410-A496', (SELECT id FROM suppliers WHERE supplier_name = 'PT Farmasi Sentosa (DEMO)'), '2026-11-06 09:14:10', @uid, 'Penerimaan barang dari pemasok');
+INSERT INTO purchase_items (purchase_id, drug_id, quantity_received, notes) VALUES
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20251104-093003-F4F3'), (SELECT id FROM drugs WHERE drug_code = 'OBT-021'), 60.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20260113-093057-7ECB'), (SELECT id FROM drugs WHERE drug_code = 'OBT-022'), 200.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20260925-091117-2475'), (SELECT id FROM drugs WHERE drug_code = 'OBT-004'), 15.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20260925-091217-DE56'), (SELECT id FROM drugs WHERE drug_code = 'OBT-008'), 60.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20260925-091217-DE56'), (SELECT id FROM drugs WHERE drug_code = 'OBT-010'), 300.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20260925-091217-DE56'), (SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20260925-091317-03EE'), (SELECT id FROM drugs WHERE drug_code = 'OBT-013'), 275.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20260925-091417-881E'), (SELECT id FROM drugs WHERE drug_code = 'OBT-002'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20260925-091417-881E'), (SELECT id FROM drugs WHERE drug_code = 'OBT-026'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261002-094901-F9D0'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261002-094901-F9D0'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261002-094301-B14E'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261002-094301-B14E'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 300.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261002-094301-B14E'), (SELECT id FROM drugs WHERE drug_code = 'OBT-015'), 100.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261002-094401-E2F8'), (SELECT id FROM drugs WHERE drug_code = 'OBT-016'), 60.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261002-094401-E2F8'), (SELECT id FROM drugs WHERE drug_code = 'OBT-023'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261002-094501-2B5F'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 300.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093628-F684'), (SELECT id FROM drugs WHERE drug_code = 'OBT-003'), 300.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093728-4436'), (SELECT id FROM drugs WHERE drug_code = 'OBT-009'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093728-4436'), (SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 300.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093828-BF05'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093828-BF05'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 250.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093828-BF05'), (SELECT id FROM drugs WHERE drug_code = 'OBT-024'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093928-8729'), (SELECT id FROM drugs WHERE drug_code = 'OBT-005'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093928-8729'), (SELECT id FROM drugs WHERE drug_code = 'OBT-017'), 60.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261009-093928-8729'), (SELECT id FROM drugs WHERE drug_code = 'OBT-025'), 30.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261023-090757-1271'), (SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 100.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261030-090456-E60B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 150.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261030-090456-E60B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-015'), 50.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261030-090456-E60B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-024'), 50.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261106-091310-577C'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 50.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261106-091310-577C'), (SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 100.00, NULL),
+((SELECT id FROM purchases WHERE receipt_number = 'TRM-20261106-091410-A496'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 250.00, NULL);
 
-UPDATE drugs d
-INNER JOIN purchase_items pi ON pi.drug_id = d.id
-INNER JOIN purchases p ON p.id = pi.purchase_id AND p.receipt_number = 'SIM-RCV-001'
-SET d.stock_qty = d.stock_qty + pi.quantity_received;
+-- 4. Kunjungan poliklinik
+INSERT INTO visits (visit_number, patient_id, polyclinic_id, doctor_id, visit_date, visit_notes, created_by, created_at) VALUES
+('KJG-20261011-C4CEAC', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0012'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-11 11:34:33', 'Kontrol hipertensi', @uid, '2026-10-11 11:34:33'),
+('KJG-20261011-2339C9', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0002'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-11 11:52:16', 'Kontrol hipertensi', @uid, '2026-10-11 11:52:16'),
+('KJG-20261011-CCC2F4', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0006'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-11 13:12:16', 'Kontrol diabetes', @uid, '2026-10-11 13:12:16'),
+('KJG-20261012-068C51', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0004'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-12 12:45:12', 'Kontrol hipertensi', @uid, '2026-10-12 12:45:12'),
+('KJG-20261012-EEBCC4', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0007'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-12 12:55:29', 'Kontrol kolesterol dan tekanan darah', @uid, '2026-10-12 12:55:29'),
+('KJG-20261013-DC6A47', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0011'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-13 08:38:51', 'Kontrol diabetes', @uid, '2026-10-13 08:38:51'),
+('KJG-20261013-286B03', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0003'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-13 08:57:13', 'Kontrol hipertensi', @uid, '2026-10-13 08:57:13'),
+('KJG-20261013-FC6A55', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0008'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-13 10:03:17', 'Kontrol kolesterol dan tekanan darah', @uid, '2026-10-13 10:03:17'),
+('KJG-20261014-EA71D4', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0010'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-14 10:40:24', 'Kontrol diabetes', @uid, '2026-10-14 10:40:24'),
+('KJG-20261014-788097', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0005'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-14 13:59:55', 'Kontrol diabetes', @uid, '2026-10-14 13:59:55'),
+('KJG-20261015-8848D4', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0001'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-15 09:10:16', 'Kontrol hipertensi', @uid, '2026-10-15 09:10:16'),
+('KJG-20261015-5BD394', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0009'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-10-15 11:06:12', 'Kontrol diabetes', @uid, '2026-10-15 11:06:12'),
+('KJG-20261017-D5D659', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0036'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-GIG'), (SELECT id FROM doctors WHERE doctor_name = 'drg. Citra Lestari'), '2026-10-17 08:58:59', 'Pasca cabut gigi', @uid, '2026-10-17 08:58:59'),
+('KJG-20261018-D92CD6', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0055'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-10-18 08:19:32', 'Infeksi saluran napas bawah', @uid, '2026-10-18 08:19:32'),
+('KJG-20261021-B80347', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0056'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-10-21 09:28:25', 'Infeksi saluran napas bawah', @uid, '2026-10-21 09:28:25'),
+('KJG-20261023-2B2B44', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0047'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-KAN'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Eka Wulandari'), '2026-10-23 13:38:34', 'Kontrol kehamilan', @uid, '2026-10-23 13:38:34'),
+('KJG-20261030-44E040', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0019'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-10-30 12:57:27', 'Nyeri otot', @uid, '2026-10-30 12:57:27'),
+('KJG-20261104-938350', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0034'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-11-04 08:13:58', 'Batuk pilek', @uid, '2026-11-04 08:13:58'),
+('KJG-20261104-FD6124', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0048'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-KAN'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Eka Wulandari'), '2026-11-04 12:51:26', 'Kontrol kehamilan', @uid, '2026-11-04 12:51:26'),
+('KJG-20261105-AEC4D2', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0038'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-GIG'), (SELECT id FROM doctors WHERE doctor_name = 'drg. Citra Lestari'), '2026-11-05 13:18:18', 'Gusi bengkak', @uid, '2026-11-05 13:18:18'),
+('KJG-20261105-F3DB08', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0016'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-05 13:48:33', 'Alergi kulit', @uid, '2026-11-05 13:48:33'),
+('KJG-20261107-77F0A8', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0018'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-07 11:05:26', 'Alergi kulit', @uid, '2026-11-07 11:05:26'),
+('KJG-20261107-017977', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0024'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-07 12:38:52', 'Nyeri otot', @uid, '2026-11-07 12:38:52'),
+('KJG-20261108-9CDF8F', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0006'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-08 11:10:49', 'Kontrol diabetes', @uid, '2026-11-08 11:10:49'),
+('KJG-20261108-13A413', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0033'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-11-08 11:39:07', 'Pemulihan gizi', @uid, '2026-11-08 11:39:07'),
+('KJG-20261109-771868', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0062'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-MAT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Farhan Nugraha'), '2026-11-09 10:28:09', 'Kontrol mata', @uid, '2026-11-09 10:28:09'),
+('KJG-20261109-F52C8A', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0004'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-09 12:21:32', 'Kontrol hipertensi', @uid, '2026-11-09 12:21:32'),
+('KJG-20261110-96453C', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0003'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-10 11:19:02', 'Kontrol hipertensi', @uid, '2026-11-10 11:19:02'),
+('KJG-20261111-EAB73E', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0007'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-11 09:19:46', 'Kontrol kolesterol dan tekanan darah', @uid, '2026-11-11 09:19:46'),
+('KJG-20261111-4CF4BF', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0046'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-11 09:39:23', 'Gastritis', @uid, '2026-11-11 09:39:23'),
+('KJG-20261111-CF1D19', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0002'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-11 11:17:59', 'Kontrol hipertensi', @uid, '2026-11-11 11:17:59'),
+('KJG-20261111-61EC98', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0011'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-11 12:40:26', 'Kontrol diabetes', @uid, '2026-11-11 12:40:26'),
+('KJG-20261111-5651BE', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0012'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-11 12:49:46', 'Kontrol hipertensi', @uid, '2026-11-11 12:49:46'),
+('KJG-20261111-8A9C70', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0039'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-GIG'), (SELECT id FROM doctors WHERE doctor_name = 'drg. Citra Lestari'), '2026-11-11 13:40:19', 'Pasca cabut gigi', @uid, '2026-11-11 13:40:19'),
+('KJG-20261112-EFA5EA', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0010'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-12 08:32:44', 'Kontrol diabetes', @uid, '2026-11-12 08:32:44'),
+('KJG-20261112-BF2C0F', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0008'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-12 08:59:16', 'Kontrol kolesterol dan tekanan darah', @uid, '2026-11-12 08:59:16'),
+('KJG-20261112-F9DF7E', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0022'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-12 10:05:44', 'Sesak napas ringan', @uid, '2026-11-12 10:05:44'),
+('KJG-20261113-1BB575', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0001'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-13 09:47:53', 'Kontrol hipertensi', @uid, '2026-11-13 09:47:53'),
+('KJG-20261113-EAE120', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0014'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-13 12:27:36', 'Nyeri ulu hati', @uid, '2026-11-13 12:27:36'),
+('KJG-20261113-CC5FCF', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0009'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-13 13:27:04', 'Kontrol diabetes', @uid, '2026-11-13 13:27:04'),
+('KJG-20261113-2C402F', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0017'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-13 13:56:45', 'Luka ringan', @uid, '2026-11-13 13:56:45'),
+('KJG-20261114-06E10F', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0005'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-14 09:57:45', 'Kontrol diabetes', @uid, '2026-11-14 09:57:45'),
+('KJG-20261114-E425E6', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0023'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-14 10:16:10', 'Nyeri otot', @uid, '2026-11-14 10:16:10'),
+('KJG-20261114-E7684C', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0053'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-MAT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Farhan Nugraha'), '2026-11-14 10:45:56', 'Mata lelah', @uid, '2026-11-14 10:45:56'),
+('KJG-20261115-5600A8', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0030'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-11-15 08:52:44', 'Diare', @uid, '2026-11-15 08:52:44'),
+('KJG-20261116-F43B8F', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0027'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-16 10:12:32', 'Batuk berdahak', @uid, '2026-11-16 10:12:32'),
+('KJG-20261117-106272', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0054'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-MAT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Farhan Nugraha'), '2026-11-17 12:26:45', 'Mata lelah', @uid, '2026-11-17 12:26:45'),
+('KJG-20261118-A8FD8C', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0035'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-11-18 10:35:12', 'Diare', @uid, '2026-11-18 10:35:12'),
+('KJG-20261118-EA9E19', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0026'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-18 13:36:19', 'Nyeri otot', @uid, '2026-11-18 13:36:19'),
+('KJG-20261119-8C06E6', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0063'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-GIG'), (SELECT id FROM doctors WHERE doctor_name = 'drg. Citra Lestari'), '2026-11-19 10:06:04', 'Pembersihan karang gigi', @uid, '2026-11-19 10:06:04'),
+('KJG-20261120-6F54A3', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0021'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-20 08:59:06', 'Nyeri ulu hati', @uid, '2026-11-20 08:59:06'),
+('KJG-20261123-68CCB3', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0045'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-23 10:32:57', 'Gastritis', @uid, '2026-11-23 10:32:57'),
+('KJG-20261123-710BDA', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0020'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-23 10:49:07', 'Demam dan batuk pilek', @uid, '2026-11-23 10:49:07'),
+('KJG-20261123-FAF486', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0037'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-GIG'), (SELECT id FROM doctors WHERE doctor_name = 'drg. Citra Lestari'), '2026-11-23 11:18:32', 'Sakit gigi', @uid, '2026-11-23 11:18:32'),
+('KJG-20261124-3BE11D', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0029'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-11-24 09:54:53', 'Alergi', @uid, '2026-11-24 09:54:53'),
+('KJG-20261124-10F615', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0043'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-24 12:13:48', 'Nyeri sendi', @uid, '2026-11-24 12:13:48'),
+('KJG-20261125-223864', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0044'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-25 10:31:22', 'Gastritis', @uid, '2026-11-25 10:31:22'),
+('KJG-20261125-3D39F4', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0051'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-KAN'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Eka Wulandari'), '2026-11-25 12:22:48', 'Kontrol kehamilan', @uid, '2026-11-25 12:22:48'),
+('KJG-20261125-636963', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0025'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-25 13:00:21', 'Sesak napas ringan', @uid, '2026-11-25 13:00:21'),
+('KJG-20261126-A764F6', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0042'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-11-26 10:49:19', 'Nyeri sendi', @uid, '2026-11-26 10:49:19'),
+('KJG-20261127-6309AE', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0013'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-11-27 08:08:10', 'Batuk berdahak', @uid, '2026-11-27 08:08:10'),
+('KJG-20261127-AAC3BE', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0061'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-MAT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Farhan Nugraha'), '2026-11-27 11:57:33', 'Pemeriksaan tajam penglihatan', @uid, '2026-11-27 11:57:33'),
+('KJG-20261128-662ACD', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0041'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-GIG'), (SELECT id FROM doctors WHERE doctor_name = 'drg. Citra Lestari'), '2026-11-28 08:29:19', 'Sakit gigi', @uid, '2026-11-28 08:29:19'),
+('KJG-20261128-2DCC7A', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0050'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-KAN'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Eka Wulandari'), '2026-11-28 13:25:20', 'Kontrol kehamilan', @uid, '2026-11-28 13:25:20'),
+('KJG-20261129-0AFADE', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0049'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-KAN'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Eka Wulandari'), '2026-11-29 08:21:10', 'Kontrol kehamilan', @uid, '2026-11-29 08:21:10'),
+('KJG-20261129-22FEB9', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0031'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-11-29 12:36:50', 'Alergi', @uid, '2026-11-29 12:36:50'),
+('KJG-20261130-E1E3FB', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0052'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-KAN'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Eka Wulandari'), '2026-11-30 08:49:43', 'Kontrol kehamilan', @uid, '2026-11-30 08:49:43'),
+('KJG-20261201-BADCD6', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0040'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-GIG'), (SELECT id FROM doctors WHERE doctor_name = 'drg. Citra Lestari'), '2026-12-01 08:19:02', 'Gusi bengkak', @uid, '2026-12-01 08:19:02'),
+('KJG-20261201-FADA01', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0064'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-12-01 10:07:28', 'Surat keterangan sehat', @uid, '2026-12-01 10:07:28'),
+('KJG-20261201-8E4217', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0028'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-12-01 11:00:16', 'Luka ringan', @uid, '2026-12-01 11:00:16'),
+('KJG-20261203-848E5E', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0015'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-12-03 08:31:31', 'Demam dan batuk pilek', @uid, '2026-12-03 08:31:31'),
+('KJG-20261204-2E7BF5', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0032'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-12-04 11:05:45', 'Alergi', @uid, '2026-12-04 11:05:45'),
+('KJG-20261207-A4CF2E', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0057'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-12-07 09:28:22', 'Reaksi alergi', @uid, '2026-12-07 09:28:22'),
+('KJG-20261208-0FCF39', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0060'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-INT'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Dimas Saputra'), '2026-12-08 11:19:28', 'Gastritis', @uid, '2026-12-08 11:19:28'),
+('KJG-20261208-C04E12', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0059'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-ANA'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Budi Santoso'), '2026-12-08 12:24:37', 'Diare', @uid, '2026-12-08 12:24:37'),
+('KJG-20261208-467042', (SELECT id FROM patients WHERE medical_record_no = 'RM-2026-0058'), (SELECT id FROM polyclinics WHERE polyclinic_code = 'POLI-UMU'), (SELECT id FROM doctors WHERE doctor_name = 'dr. Andi Pratama'), '2026-12-08 13:49:30', 'Demam dan batuk pilek', @uid, '2026-12-08 13:49:30');
 
-INSERT INTO purchases (receipt_number, supplier_id, received_at, received_by, notes)
-SELECT 'SIM-RCV-002', s.id, DATE_SUB(NOW(), INTERVAL 12 DAY), @uid, 'Penerimaan simulasi'
-FROM suppliers s WHERE s.supplier_name = 'CV Medika Persada (DEMO)';
+-- 5. Resep dan rincian obat
+INSERT INTO prescriptions (prescription_number, visit_id, prescription_date, status, notes, received_by, received_at) VALUES
+('RSP-20261011-03CE04', (SELECT id FROM visits WHERE visit_number = 'KJG-20261011-C4CEAC'), '2026-10-11 11:58:40', 'COMPLETED', NULL, @uid, '2026-10-11 11:58:40'),
+('RSP-20261011-541EA3', (SELECT id FROM visits WHERE visit_number = 'KJG-20261011-2339C9'), '2026-10-11 12:13:35', 'COMPLETED', NULL, @uid, '2026-10-11 12:13:35'),
+('RSP-20261011-A31CEF', (SELECT id FROM visits WHERE visit_number = 'KJG-20261011-CCC2F4'), '2026-10-11 13:25:32', 'COMPLETED', NULL, @uid, '2026-10-11 13:25:32'),
+('RSP-20261012-CFD663', (SELECT id FROM visits WHERE visit_number = 'KJG-20261012-068C51'), '2026-10-12 12:56:02', 'COMPLETED', NULL, @uid, '2026-10-12 12:56:02'),
+('RSP-20261012-0943B4', (SELECT id FROM visits WHERE visit_number = 'KJG-20261012-EEBCC4'), '2026-10-12 13:10:39', 'COMPLETED', NULL, @uid, '2026-10-12 13:10:39'),
+('RSP-20261013-683690', (SELECT id FROM visits WHERE visit_number = 'KJG-20261013-DC6A47'), '2026-10-13 08:49:29', 'COMPLETED', NULL, @uid, '2026-10-13 08:49:29'),
+('RSP-20261013-935502', (SELECT id FROM visits WHERE visit_number = 'KJG-20261013-286B03'), '2026-10-13 09:22:01', 'COMPLETED', NULL, @uid, '2026-10-13 09:22:01'),
+('RSP-20261013-86F885', (SELECT id FROM visits WHERE visit_number = 'KJG-20261013-FC6A55'), '2026-10-13 10:27:37', 'COMPLETED', NULL, @uid, '2026-10-13 10:27:37'),
+('RSP-20261014-DCB5BC', (SELECT id FROM visits WHERE visit_number = 'KJG-20261014-EA71D4'), '2026-10-14 11:02:08', 'COMPLETED', NULL, @uid, '2026-10-14 11:02:08'),
+('RSP-20261014-AC4A86', (SELECT id FROM visits WHERE visit_number = 'KJG-20261014-788097'), '2026-10-14 14:13:40', 'COMPLETED', NULL, @uid, '2026-10-14 14:13:40'),
+('RSP-20261015-CC5412', (SELECT id FROM visits WHERE visit_number = 'KJG-20261015-8848D4'), '2026-10-15 09:25:37', 'COMPLETED', NULL, @uid, '2026-10-15 09:25:37'),
+('RSP-20261015-3AC141', (SELECT id FROM visits WHERE visit_number = 'KJG-20261015-5BD394'), '2026-10-15 11:23:14', 'COMPLETED', NULL, @uid, '2026-10-15 11:23:14'),
+('RSP-20261017-E85971', (SELECT id FROM visits WHERE visit_number = 'KJG-20261017-D5D659'), '2026-10-17 09:24:18', 'COMPLETED', NULL, @uid, '2026-10-17 09:24:18'),
+('RSP-20261018-B3AFD4', (SELECT id FROM visits WHERE visit_number = 'KJG-20261018-D92CD6'), '2026-10-18 08:43:22', 'COMPLETED', NULL, @uid, '2026-10-18 08:43:22'),
+('RSP-20261021-DF7C3B', (SELECT id FROM visits WHERE visit_number = 'KJG-20261021-B80347'), '2026-10-21 09:51:34', 'COMPLETED', NULL, @uid, '2026-10-21 09:51:34'),
+('RSP-20261023-190106', (SELECT id FROM visits WHERE visit_number = 'KJG-20261023-2B2B44'), '2026-10-23 13:48:57', 'COMPLETED', NULL, @uid, '2026-10-23 13:48:57'),
+('RSP-20261030-574AC1', (SELECT id FROM visits WHERE visit_number = 'KJG-20261030-44E040'), '2026-10-30 13:14:57', 'CANCELLED', 'Resep dibatalkan atas permintaan dokter', @uid, '2026-10-30 13:14:57'),
+('RSP-20261104-AA045B', (SELECT id FROM visits WHERE visit_number = 'KJG-20261104-938350'), '2026-11-04 08:34:25', 'CANCELLED', 'Pasien tidak menebus obat', @uid, '2026-11-04 08:34:25'),
+('RSP-20261104-259008', (SELECT id FROM visits WHERE visit_number = 'KJG-20261104-FD6124'), '2026-11-04 13:04:43', 'COMPLETED', NULL, @uid, '2026-11-04 13:04:43'),
+('RSP-20261105-B11679', (SELECT id FROM visits WHERE visit_number = 'KJG-20261105-AEC4D2'), '2026-11-05 13:37:52', 'COMPLETED', NULL, @uid, '2026-11-05 13:37:52'),
+('RSP-20261105-71FBF1', (SELECT id FROM visits WHERE visit_number = 'KJG-20261105-F3DB08'), '2026-11-05 14:00:06', 'COMPLETED', NULL, @uid, '2026-11-05 14:00:06'),
+('RSP-20261107-2C67D3', (SELECT id FROM visits WHERE visit_number = 'KJG-20261107-77F0A8'), '2026-11-07 11:17:28', 'COMPLETED', NULL, @uid, '2026-11-07 11:17:28'),
+('RSP-20261107-D95C24', (SELECT id FROM visits WHERE visit_number = 'KJG-20261107-017977'), '2026-11-07 12:50:09', 'COMPLETED', NULL, @uid, '2026-11-07 12:50:09'),
+('RSP-20261108-9BA3EC', (SELECT id FROM visits WHERE visit_number = 'KJG-20261108-9CDF8F'), '2026-11-08 11:29:01', 'COMPLETED', NULL, @uid, '2026-11-08 11:29:01'),
+('RSP-20261108-72E3AF', (SELECT id FROM visits WHERE visit_number = 'KJG-20261108-13A413'), '2026-11-08 11:52:58', 'COMPLETED', NULL, @uid, '2026-11-08 11:52:58'),
+('RSP-20261109-CF9B70', (SELECT id FROM visits WHERE visit_number = 'KJG-20261109-F52C8A'), '2026-11-09 12:46:20', 'COMPLETED', NULL, @uid, '2026-11-09 12:46:20'),
+('RSP-20261110-8A2B7E', (SELECT id FROM visits WHERE visit_number = 'KJG-20261110-96453C'), '2026-11-10 11:31:01', 'COMPLETED', NULL, @uid, '2026-11-10 11:31:01'),
+('RSP-20261111-F00429', (SELECT id FROM visits WHERE visit_number = 'KJG-20261111-EAB73E'), '2026-11-11 09:37:32', 'COMPLETED', NULL, @uid, '2026-11-11 09:37:32'),
+('RSP-20261111-C3CED0', (SELECT id FROM visits WHERE visit_number = 'KJG-20261111-4CF4BF'), '2026-11-11 09:52:49', 'COMPLETED', NULL, @uid, '2026-11-11 09:52:49'),
+('RSP-20261111-347DD5', (SELECT id FROM visits WHERE visit_number = 'KJG-20261111-CF1D19'), '2026-11-11 11:35:50', 'COMPLETED', NULL, @uid, '2026-11-11 11:35:50'),
+('RSP-20261111-E7C3C5', (SELECT id FROM visits WHERE visit_number = 'KJG-20261111-61EC98'), '2026-11-11 12:53:41', 'COMPLETED', NULL, @uid, '2026-11-11 12:53:41'),
+('RSP-20261111-57D9F8', (SELECT id FROM visits WHERE visit_number = 'KJG-20261111-5651BE'), '2026-11-11 13:09:32', 'COMPLETED', NULL, @uid, '2026-11-11 13:09:32'),
+('RSP-20261111-A9D148', (SELECT id FROM visits WHERE visit_number = 'KJG-20261111-8A9C70'), '2026-11-11 13:50:52', 'COMPLETED', NULL, @uid, '2026-11-11 13:50:52'),
+('RSP-20261112-B11B09', (SELECT id FROM visits WHERE visit_number = 'KJG-20261112-EFA5EA'), '2026-11-12 08:58:06', 'COMPLETED', NULL, @uid, '2026-11-12 08:58:06'),
+('RSP-20261112-735824', (SELECT id FROM visits WHERE visit_number = 'KJG-20261112-BF2C0F'), '2026-11-12 09:17:07', 'COMPLETED', NULL, @uid, '2026-11-12 09:17:07'),
+('RSP-20261112-344340', (SELECT id FROM visits WHERE visit_number = 'KJG-20261112-F9DF7E'), '2026-11-12 10:25:28', 'COMPLETED', NULL, @uid, '2026-11-12 10:25:28'),
+('RSP-20261113-143C0F', (SELECT id FROM visits WHERE visit_number = 'KJG-20261113-1BB575'), '2026-11-13 10:06:56', 'COMPLETED', NULL, @uid, '2026-11-13 10:06:56'),
+('RSP-20261113-086CC0', (SELECT id FROM visits WHERE visit_number = 'KJG-20261113-EAE120'), '2026-11-13 12:37:37', 'COMPLETED', NULL, @uid, '2026-11-13 12:37:37'),
+('RSP-20261113-4D3505', (SELECT id FROM visits WHERE visit_number = 'KJG-20261113-CC5FCF'), '2026-11-13 13:51:37', 'COMPLETED', NULL, @uid, '2026-11-13 13:51:37'),
+('RSP-20261113-63EB51', (SELECT id FROM visits WHERE visit_number = 'KJG-20261113-2C402F'), '2026-11-13 14:11:25', 'COMPLETED', NULL, @uid, '2026-11-13 14:11:25'),
+('RSP-20261114-DC012D', (SELECT id FROM visits WHERE visit_number = 'KJG-20261114-06E10F'), '2026-11-14 10:22:07', 'COMPLETED', NULL, @uid, '2026-11-14 10:22:07'),
+('RSP-20261114-96C032', (SELECT id FROM visits WHERE visit_number = 'KJG-20261114-E425E6'), '2026-11-14 10:30:16', 'COMPLETED', NULL, @uid, '2026-11-14 10:30:16'),
+('RSP-20261114-C1613B', (SELECT id FROM visits WHERE visit_number = 'KJG-20261114-E7684C'), '2026-11-14 11:00:17', 'COMPLETED', NULL, @uid, '2026-11-14 11:00:17'),
+('RSP-20261115-26F968', (SELECT id FROM visits WHERE visit_number = 'KJG-20261115-5600A8'), '2026-11-15 09:14:07', 'COMPLETED', NULL, @uid, '2026-11-15 09:14:07'),
+('RSP-20261116-814C09', (SELECT id FROM visits WHERE visit_number = 'KJG-20261116-F43B8F'), '2026-11-16 10:29:38', 'COMPLETED', NULL, @uid, '2026-11-16 10:29:38'),
+('RSP-20261117-4745B2', (SELECT id FROM visits WHERE visit_number = 'KJG-20261117-106272'), '2026-11-17 12:37:57', 'COMPLETED', NULL, @uid, '2026-11-17 12:37:57'),
+('RSP-20261118-2ACEDC', (SELECT id FROM visits WHERE visit_number = 'KJG-20261118-A8FD8C'), '2026-11-18 11:00:20', 'COMPLETED', NULL, @uid, '2026-11-18 11:00:20'),
+('RSP-20261118-C498C9', (SELECT id FROM visits WHERE visit_number = 'KJG-20261118-EA9E19'), '2026-11-18 13:57:38', 'COMPLETED', NULL, @uid, '2026-11-18 13:57:38'),
+('RSP-20261120-7ADD55', (SELECT id FROM visits WHERE visit_number = 'KJG-20261120-6F54A3'), '2026-11-20 09:15:11', 'PARTIALLY_DISPENSED', NULL, @uid, '2026-11-20 09:15:11'),
+('RSP-20261123-523EFB', (SELECT id FROM visits WHERE visit_number = 'KJG-20261123-68CCB3'), '2026-11-23 10:58:39', 'COMPLETED', NULL, @uid, '2026-11-23 10:58:39'),
+('RSP-20261123-F9D87C', (SELECT id FROM visits WHERE visit_number = 'KJG-20261123-710BDA'), '2026-11-23 11:08:05', 'COMPLETED', NULL, @uid, '2026-11-23 11:08:05'),
+('RSP-20261123-22EEDC', (SELECT id FROM visits WHERE visit_number = 'KJG-20261123-FAF486'), '2026-11-23 11:33:08', 'COMPLETED', NULL, @uid, '2026-11-23 11:33:08'),
+('RSP-20261124-CE2E33', (SELECT id FROM visits WHERE visit_number = 'KJG-20261124-3BE11D'), '2026-11-24 10:14:26', 'COMPLETED', NULL, @uid, '2026-11-24 10:14:26'),
+('RSP-20261124-E44CC0', (SELECT id FROM visits WHERE visit_number = 'KJG-20261124-10F615'), '2026-11-24 12:24:26', 'COMPLETED', NULL, @uid, '2026-11-24 12:24:26'),
+('RSP-20261125-11D39B', (SELECT id FROM visits WHERE visit_number = 'KJG-20261125-223864'), '2026-11-25 10:56:32', 'COMPLETED', NULL, @uid, '2026-11-25 10:56:32'),
+('RSP-20261125-6DE168', (SELECT id FROM visits WHERE visit_number = 'KJG-20261125-3D39F4'), '2026-11-25 12:38:17', 'COMPLETED', NULL, @uid, '2026-11-25 12:38:17'),
+('RSP-20261125-C0D1E9', (SELECT id FROM visits WHERE visit_number = 'KJG-20261125-636963'), '2026-11-25 13:15:09', 'COMPLETED', NULL, @uid, '2026-11-25 13:15:09'),
+('RSP-20261126-605CF6', (SELECT id FROM visits WHERE visit_number = 'KJG-20261126-A764F6'), '2026-11-26 10:59:25', 'COMPLETED', NULL, @uid, '2026-11-26 10:59:25'),
+('RSP-20261127-D031C1', (SELECT id FROM visits WHERE visit_number = 'KJG-20261127-6309AE'), '2026-11-27 08:28:27', 'CANCELLED', 'Pasien tidak menebus obat', @uid, '2026-11-27 08:28:27'),
+('RSP-20261128-8EEC43', (SELECT id FROM visits WHERE visit_number = 'KJG-20261128-662ACD'), '2026-11-28 08:55:09', 'COMPLETED', NULL, @uid, '2026-11-28 08:55:09'),
+('RSP-20261128-203A92', (SELECT id FROM visits WHERE visit_number = 'KJG-20261128-2DCC7A'), '2026-11-28 13:39:09', 'COMPLETED', NULL, @uid, '2026-11-28 13:39:09'),
+('RSP-20261129-58B4B1', (SELECT id FROM visits WHERE visit_number = 'KJG-20261129-0AFADE'), '2026-11-29 08:36:07', 'PARTIALLY_DISPENSED', NULL, @uid, '2026-11-29 08:36:07'),
+('RSP-20261129-61C6A6', (SELECT id FROM visits WHERE visit_number = 'KJG-20261129-22FEB9'), '2026-11-29 12:56:47', 'COMPLETED', NULL, @uid, '2026-11-29 12:56:47'),
+('RSP-20261130-63B9E2', (SELECT id FROM visits WHERE visit_number = 'KJG-20261130-E1E3FB'), '2026-11-30 09:11:55', 'COMPLETED', NULL, @uid, '2026-11-30 09:11:55'),
+('RSP-20261201-0DC5A6', (SELECT id FROM visits WHERE visit_number = 'KJG-20261201-BADCD6'), '2026-12-01 08:35:06', 'COMPLETED', NULL, @uid, '2026-12-01 08:35:06'),
+('RSP-20261201-507979', (SELECT id FROM visits WHERE visit_number = 'KJG-20261201-8E4217'), '2026-12-01 11:19:43', 'PARTIALLY_DISPENSED', NULL, @uid, '2026-12-01 11:19:43'),
+('RSP-20261203-18F47E', (SELECT id FROM visits WHERE visit_number = 'KJG-20261203-848E5E'), '2026-12-03 08:56:43', 'PARTIALLY_DISPENSED', NULL, @uid, '2026-12-03 08:56:43'),
+('RSP-20261204-553200', (SELECT id FROM visits WHERE visit_number = 'KJG-20261204-2E7BF5'), '2026-12-04 11:31:10', 'COMPLETED', NULL, @uid, '2026-12-04 11:31:10'),
+('RSP-20261207-AB993B', (SELECT id FROM visits WHERE visit_number = 'KJG-20261207-A4CF2E'), '2026-12-07 09:42:17', 'IN_PROCESS', NULL, @uid, '2026-12-07 09:42:17'),
+('RSP-20261208-5D660F', (SELECT id FROM visits WHERE visit_number = 'KJG-20261208-0FCF39'), '2026-12-08 11:39:27', 'IN_PROCESS', NULL, @uid, '2026-12-08 11:39:27'),
+('RSP-20261208-09DC25', (SELECT id FROM visits WHERE visit_number = 'KJG-20261208-C04E12'), '2026-12-08 12:40:38', 'PENDING', NULL, @uid, '2026-12-08 12:40:38'),
+('RSP-20261208-0C23DA', (SELECT id FROM visits WHERE visit_number = 'KJG-20261208-467042'), '2026-12-08 14:04:48', 'PENDING', NULL, @uid, '2026-12-08 14:04:48');
+INSERT INTO prescription_items (prescription_id, drug_id, dose, frequency, usage_instruction, quantity_prescribed) VALUES
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261011-03CE04'), (SELECT id FROM drugs WHERE drug_code = 'OBT-013'), '25 mg', '2 x sehari', 'Sesudah makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261011-541EA3'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261011-A31CEF'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261011-A31CEF'), (SELECT id FROM drugs WHERE drug_code = 'OBT-015'), '2 mg', '1 x sehari', 'Sebelum sarapan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261012-CFD663'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261012-0943B4'), (SELECT id FROM drugs WHERE drug_code = 'OBT-024'), '20 mg', '1 x sehari', 'Malam hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261012-0943B4'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261013-683690'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261013-935502'), (SELECT id FROM drugs WHERE drug_code = 'OBT-013'), '25 mg', '2 x sehari', 'Sesudah makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261013-86F885'), (SELECT id FROM drugs WHERE drug_code = 'OBT-024'), '20 mg', '1 x sehari', 'Malam hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261013-86F885'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261014-DCB5BC'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261014-AC4A86'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261015-CC5412'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261015-3AC141'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261015-3AC141'), (SELECT id FROM drugs WHERE drug_code = 'OBT-015'), '2 mg', '1 x sehari', 'Sebelum sarapan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261017-E85971'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila nyeri', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261017-E85971'), (SELECT id FROM drugs WHERE drug_code = 'OBT-003'), '500 mg', '3 x sehari', 'Habiskan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261018-B3AFD4'), (SELECT id FROM drugs WHERE drug_code = 'OBT-021'), '100 mg', '2 x sehari', 'Habiskan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261021-DF7C3B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-021'), '100 mg', '2 x sehari', 'Habiskan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261023-190106'), (SELECT id FROM drugs WHERE drug_code = 'OBT-020'), '1 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261023-190106'), (SELECT id FROM drugs WHERE drug_code = 'OBT-027'), '200 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261023-190106'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261030-574AC1'), (SELECT id FROM drugs WHERE drug_code = 'OBT-002'), '200 mg', '3 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261030-574AC1'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261104-AA045B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-023'), '1/2 tablet', '3 x sehari', 'Sesudah makan', 9.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261104-AA045B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '1/2 tablet', '3 x sehari', 'Bila demam', 6.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261104-259008'), (SELECT id FROM drugs WHERE drug_code = 'OBT-020'), '1 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261104-259008'), (SELECT id FROM drugs WHERE drug_code = 'OBT-027'), '200 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261105-B11679'), (SELECT id FROM drugs WHERE drug_code = 'OBT-003'), '500 mg', '3 x sehari', 'Habiskan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261105-B11679'), (SELECT id FROM drugs WHERE drug_code = 'OBT-002'), '200 mg', '3 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261105-71FBF1'), (SELECT id FROM drugs WHERE drug_code = 'OBT-005'), '10 mg', '1 x sehari', 'Malam hari', 5.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261105-71FBF1'), (SELECT id FROM drugs WHERE drug_code = 'OBT-017'), 'Oles tipis', '2 x sehari', 'Pada area gatal', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261107-2C67D3'), (SELECT id FROM drugs WHERE drug_code = 'OBT-005'), '10 mg', '1 x sehari', 'Malam hari', 5.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261107-2C67D3'), (SELECT id FROM drugs WHERE drug_code = 'OBT-017'), 'Oles tipis', '2 x sehari', 'Pada area gatal', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261107-D95C24'), (SELECT id FROM drugs WHERE drug_code = 'OBT-002'), '200 mg', '3 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261107-D95C24'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261108-9BA3EC'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261108-9BA3EC'), (SELECT id FROM drugs WHERE drug_code = 'OBT-015'), '2 mg', '1 x sehari', 'Sebelum sarapan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261108-72E3AF'), (SELECT id FROM drugs WHERE drug_code = 'OBT-010'), '1/2 tablet', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261109-CF9B70'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261110-8A2B7E'), (SELECT id FROM drugs WHERE drug_code = 'OBT-013'), '25 mg', '2 x sehari', 'Sesudah makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-F00429'), (SELECT id FROM drugs WHERE drug_code = 'OBT-024'), '20 mg', '1 x sehari', 'Malam hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-F00429'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-C3CED0'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), '20 mg', '1 x sehari', 'Sebelum makan pagi', 14.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-C3CED0'), (SELECT id FROM drugs WHERE drug_code = 'OBT-008'), '10 ml', '3 x sehari', 'Sebelum makan', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-347DD5'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-E7C3C5'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-57D9F8'), (SELECT id FROM drugs WHERE drug_code = 'OBT-013'), '25 mg', '2 x sehari', 'Sesudah makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-A9D148'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila nyeri', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-A9D148'), (SELECT id FROM drugs WHERE drug_code = 'OBT-003'), '500 mg', '3 x sehari', 'Habiskan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261112-B11B09'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261112-735824'), (SELECT id FROM drugs WHERE drug_code = 'OBT-024'), '20 mg', '1 x sehari', 'Malam hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261112-735824'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261112-344340'), (SELECT id FROM drugs WHERE drug_code = 'OBT-022'), '2 mg', '3 x sehari', 'Sesudah makan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261112-344340'), (SELECT id FROM drugs WHERE drug_code = 'OBT-023'), '30 mg', '3 x sehari', 'Sesudah makan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-143C0F'), (SELECT id FROM drugs WHERE drug_code = 'OBT-012'), '5 mg', '1 x sehari', 'Pagi hari', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-086CC0'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), '20 mg', '1 x sehari', 'Sebelum makan pagi', 14.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-086CC0'), (SELECT id FROM drugs WHERE drug_code = 'OBT-008'), '10 ml', '3 x sehari', 'Sebelum makan', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-4D3505'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-4D3505'), (SELECT id FROM drugs WHERE drug_code = 'OBT-015'), '2 mg', '1 x sehari', 'Sebelum sarapan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-63EB51'), (SELECT id FROM drugs WHERE drug_code = 'OBT-016'), 'Oles', 'Sesuai kebutuhan', 'Bersihkan luka', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-63EB51'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila nyeri', 6.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261114-DC012D'), (SELECT id FROM drugs WHERE drug_code = 'OBT-014'), '500 mg', '2 x sehari', 'Bersama makan', 60.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261114-96C032'), (SELECT id FROM drugs WHERE drug_code = 'OBT-002'), '200 mg', '3 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261114-96C032'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261114-C1613B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261115-26F968'), (SELECT id FROM drugs WHERE drug_code = 'OBT-009'), '1 sachet', 'Setiap diare', 'Larutkan dalam 200 ml air', 6.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261116-814C09'), (SELECT id FROM drugs WHERE drug_code = 'OBT-023'), '30 mg', '3 x sehari', 'Sesudah makan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261116-814C09'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila demam', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261117-4745B2'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261118-2ACEDC'), (SELECT id FROM drugs WHERE drug_code = 'OBT-009'), '1 sachet', 'Setiap diare', 'Larutkan dalam 200 ml air', 6.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261118-C498C9'), (SELECT id FROM drugs WHERE drug_code = 'OBT-002'), '200 mg', '3 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261118-C498C9'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261120-7ADD55'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), '20 mg', '1 x sehari', 'Sebelum makan pagi', 14.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261120-7ADD55'), (SELECT id FROM drugs WHERE drug_code = 'OBT-008'), '10 ml', '3 x sehari', 'Sebelum makan', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-523EFB'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), '20 mg', '1 x sehari', 'Sebelum makan pagi', 14.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-523EFB'), (SELECT id FROM drugs WHERE drug_code = 'OBT-008'), '10 ml', '3 x sehari', 'Sebelum makan', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-F9D87C'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila demam', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-F9D87C'), (SELECT id FROM drugs WHERE drug_code = 'OBT-010'), '500 mg', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-22EEDC'), (SELECT id FROM drugs WHERE drug_code = 'OBT-026'), '50 mg', '2 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-22EEDC'), (SELECT id FROM drugs WHERE drug_code = 'OBT-003'), '500 mg', '3 x sehari', 'Habiskan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261124-CE2E33'), (SELECT id FROM drugs WHERE drug_code = 'OBT-005'), '1/2 tablet', '1 x sehari', 'Malam hari', 5.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261124-E44CC0'), (SELECT id FROM drugs WHERE drug_code = 'OBT-026'), '50 mg', '2 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261124-E44CC0'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), '20 mg', '1 x sehari', 'Sebelum makan pagi', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-11D39B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), '20 mg', '1 x sehari', 'Sebelum makan pagi', 14.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-11D39B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-008'), '10 ml', '3 x sehari', 'Sebelum makan', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-6DE168'), (SELECT id FROM drugs WHERE drug_code = 'OBT-020'), '1 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-6DE168'), (SELECT id FROM drugs WHERE drug_code = 'OBT-027'), '200 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-6DE168'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-C0D1E9'), (SELECT id FROM drugs WHERE drug_code = 'OBT-022'), '2 mg', '3 x sehari', 'Sesudah makan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-C0D1E9'), (SELECT id FROM drugs WHERE drug_code = 'OBT-023'), '30 mg', '3 x sehari', 'Sesudah makan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261126-605CF6'), (SELECT id FROM drugs WHERE drug_code = 'OBT-026'), '50 mg', '2 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261126-605CF6'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), '20 mg', '1 x sehari', 'Sebelum makan pagi', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261127-D031C1'), (SELECT id FROM drugs WHERE drug_code = 'OBT-023'), '30 mg', '3 x sehari', 'Sesudah makan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261127-D031C1'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila demam', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261128-8EEC43'), (SELECT id FROM drugs WHERE drug_code = 'OBT-026'), '50 mg', '2 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261128-8EEC43'), (SELECT id FROM drugs WHERE drug_code = 'OBT-003'), '500 mg', '3 x sehari', 'Habiskan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261128-203A92'), (SELECT id FROM drugs WHERE drug_code = 'OBT-020'), '1 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261128-203A92'), (SELECT id FROM drugs WHERE drug_code = 'OBT-027'), '200 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261128-203A92'), (SELECT id FROM drugs WHERE drug_code = 'OBT-011'), '1 tablet', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261129-58B4B1'), (SELECT id FROM drugs WHERE drug_code = 'OBT-020'), '1 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261129-58B4B1'), (SELECT id FROM drugs WHERE drug_code = 'OBT-027'), '200 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261129-61C6A6'), (SELECT id FROM drugs WHERE drug_code = 'OBT-005'), '1/2 tablet', '1 x sehari', 'Malam hari', 5.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261130-63B9E2'), (SELECT id FROM drugs WHERE drug_code = 'OBT-020'), '1 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261130-63B9E2'), (SELECT id FROM drugs WHERE drug_code = 'OBT-027'), '200 mg', '1 x sehari', 'Sesudah makan', 30.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261201-0DC5A6'), (SELECT id FROM drugs WHERE drug_code = 'OBT-003'), '500 mg', '3 x sehari', 'Habiskan', 15.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261201-0DC5A6'), (SELECT id FROM drugs WHERE drug_code = 'OBT-002'), '200 mg', '3 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261201-507979'), (SELECT id FROM drugs WHERE drug_code = 'OBT-016'), 'Oles', 'Sesuai kebutuhan', 'Bersihkan luka', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261201-507979'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila nyeri', 6.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261203-18F47E'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila demam', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261203-18F47E'), (SELECT id FROM drugs WHERE drug_code = 'OBT-010'), '500 mg', '1 x sehari', 'Sesudah makan', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261204-553200'), (SELECT id FROM drugs WHERE drug_code = 'OBT-005'), '1/2 tablet', '1 x sehari', 'Malam hari', 5.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261207-AB993B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-019'), '0,5 mg', '3 x sehari', 'Sesudah makan', 9.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261207-AB993B'), (SELECT id FROM drugs WHERE drug_code = 'OBT-005'), '10 mg', '1 x sehari', 'Malam hari', 5.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261208-5D660F'), (SELECT id FROM drugs WHERE drug_code = 'OBT-007'), '20 mg', '1 x sehari', 'Sebelum makan pagi', 14.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261208-5D660F'), (SELECT id FROM drugs WHERE drug_code = 'OBT-008'), '10 ml', '3 x sehari', 'Sebelum makan', 1.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261208-09DC25'), (SELECT id FROM drugs WHERE drug_code = 'OBT-009'), '1 sachet', 'Setiap diare', 'Larutkan dalam 200 ml air', 6.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261208-0C23DA'), (SELECT id FROM drugs WHERE drug_code = 'OBT-001'), '500 mg', '3 x sehari', 'Bila demam', 10.00),
+((SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261208-0C23DA'), (SELECT id FROM drugs WHERE drug_code = 'OBT-010'), '500 mg', '1 x sehari', 'Sesudah makan', 10.00);
 
-INSERT INTO purchase_items (purchase_id, drug_id, quantity_received, notes)
-SELECT p.id, d.id, v.q, 'Data simulasi'
-FROM (
-    SELECT 'OBT-007' AS c, 150 AS q
-    UNION ALL SELECT 'OBT-008' AS c, 40 AS q
-    UNION ALL SELECT 'OBT-009' AS c, 100 AS q
-    UNION ALL SELECT 'OBT-011' AS c, 150 AS q
-    UNION ALL SELECT 'OBT-012' AS c, 200 AS q
-    UNION ALL SELECT 'OBT-014' AS c, 300 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN purchases p ON p.receipt_number = 'SIM-RCV-002';
+-- 6. Penyerahan obat
+INSERT INTO dispensings (dispensing_number, prescription_id, dispensed_at, served_by, notes) VALUES
+('SER-20261011-640AD7', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261011-03CE04'), '2026-10-11 12:09:11', @uid, NULL),
+('SER-20261011-F24730', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261011-541EA3'), '2026-10-11 12:51:28', @uid, NULL),
+('SER-20261011-9A405B', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261011-A31CEF'), '2026-10-11 13:39:31', @uid, NULL),
+('SER-20261012-9C7269', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261012-CFD663'), '2026-10-12 13:08:13', @uid, NULL),
+('SER-20261012-7047C3', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261012-0943B4'), '2026-10-12 13:41:49', @uid, NULL),
+('SER-20261013-7F0E4F', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261013-683690'), '2026-10-13 09:14:37', @uid, NULL),
+('SER-20261013-04AD9E', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261013-935502'), '2026-10-13 09:46:30', @uid, NULL),
+('SER-20261013-29773C', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261013-86F885'), '2026-10-13 10:37:56', @uid, NULL),
+('SER-20261014-5BE6D2', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261014-DCB5BC'), '2026-10-14 11:38:19', @uid, NULL),
+('SER-20261014-75B463', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261014-AC4A86'), '2026-10-14 14:53:01', @uid, NULL),
+('SER-20261015-B9B914', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261015-CC5412'), '2026-10-15 09:46:47', @uid, NULL),
+('SER-20261015-1406F9', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261015-3AC141'), '2026-10-15 11:43:22', @uid, NULL),
+('SER-20261017-A2B771', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261017-E85971'), '2026-10-17 10:03:15', @uid, NULL),
+('SER-20261018-6856C9', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261018-B3AFD4'), '2026-10-18 09:12:57', @uid, NULL),
+('SER-20261021-D30162', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261021-DF7C3B'), '2026-10-21 10:19:28', @uid, NULL),
+('SER-20261023-6858BD', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261023-190106'), '2026-10-23 14:08:14', @uid, NULL),
+('SER-20261104-627B55', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261104-259008'), '2026-11-04 13:26:05', @uid, NULL),
+('SER-20261105-506842', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261105-B11679'), '2026-11-05 13:46:47', @uid, NULL),
+('SER-20261105-88E0CF', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261105-71FBF1'), '2026-11-05 14:27:57', @uid, NULL),
+('SER-20261107-FC36CE', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261107-2C67D3'), '2026-11-07 11:34:32', @uid, NULL),
+('SER-20261107-BF9782', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261107-D95C24'), '2026-11-07 13:30:11', @uid, NULL),
+('SER-20261108-114F44', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261108-9BA3EC'), '2026-11-08 12:01:15', @uid, NULL),
+('SER-20261108-5C8153', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261108-72E3AF'), '2026-11-08 12:01:56', @uid, NULL),
+('SER-20261109-C86799', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261109-CF9B70'), '2026-11-09 13:00:03', @uid, NULL),
+('SER-20261110-B3D697', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261110-8A2B7E'), '2026-11-10 12:01:36', @uid, NULL),
+('SER-20261111-43A31F', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-F00429'), '2026-11-11 09:54:58', @uid, NULL),
+('SER-20261111-C7F3E0', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-C3CED0'), '2026-11-11 10:29:58', @uid, NULL),
+('SER-20261111-E3562D', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-347DD5'), '2026-11-11 12:13:05', @uid, NULL),
+('SER-20261111-D9076E', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-E7C3C5'), '2026-11-11 13:26:27', @uid, NULL),
+('SER-20261111-BCA694', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-57D9F8'), '2026-11-11 13:19:35', @uid, NULL),
+('SER-20261111-0AF93D', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261111-A9D148'), '2026-11-11 14:03:16', @uid, NULL),
+('SER-20261112-9EEFBC', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261112-B11B09'), '2026-11-12 09:28:20', @uid, NULL),
+('SER-20261112-EF1DAA', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261112-735824'), '2026-11-12 09:51:08', @uid, NULL),
+('SER-20261112-8339DC', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261112-344340'), '2026-11-12 10:53:31', @uid, NULL),
+('SER-20261113-D297A0', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-143C0F'), '2026-11-13 10:22:11', @uid, NULL),
+('SER-20261113-60E88C', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-086CC0'), '2026-11-13 13:14:12', @uid, NULL),
+('SER-20261113-662B77', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-4D3505'), '2026-11-13 14:17:14', @uid, NULL),
+('SER-20261113-51D8F1', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261113-63EB51'), '2026-11-13 14:20:09', @uid, NULL),
+('SER-20261114-5BB3F4', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261114-DC012D'), '2026-11-14 10:42:21', @uid, NULL),
+('SER-20261114-28A1BC', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261114-96C032'), '2026-11-14 10:56:40', @uid, NULL),
+('SER-20261114-91609F', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261114-C1613B'), '2026-11-14 11:39:17', @uid, NULL),
+('SER-20261115-7CB0B5', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261115-26F968'), '2026-11-15 09:27:46', @uid, NULL),
+('SER-20261116-425748', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261116-814C09'), '2026-11-16 11:06:40', @uid, NULL),
+('SER-20261117-545FA3', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261117-4745B2'), '2026-11-17 12:56:53', @uid, 'Penyerahan sebagian, sisa obat menyusul'),
+('SER-20261118-FB05B7', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261117-4745B2'), '2026-11-18 12:57:18', @uid, 'Penyerahan sisa obat'),
+('SER-20261118-4C9D3E', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261118-2ACEDC'), '2026-11-18 11:14:55', @uid, 'Penyerahan sebagian, sisa obat menyusul'),
+('SER-20261119-45B54D', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261118-2ACEDC'), '2026-11-19 12:15:35', @uid, 'Penyerahan sisa obat'),
+('SER-20261118-EADBBA', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261118-C498C9'), '2026-11-18 14:36:10', @uid, NULL),
+('SER-20261120-E1586A', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261120-7ADD55'), '2026-11-20 09:39:02', @uid, 'Penyerahan sebagian, sisa obat menyusul'),
+('SER-20261123-081082', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-523EFB'), '2026-11-23 11:20:35', @uid, NULL),
+('SER-20261123-55B449', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-F9D87C'), '2026-11-23 11:42:35', @uid, NULL),
+('SER-20261123-736CC6', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261123-22EEDC'), '2026-11-23 11:43:12', @uid, NULL),
+('SER-20261124-4C110D', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261124-CE2E33'), '2026-11-24 10:37:22', @uid, 'Penyerahan sebagian, sisa obat menyusul'),
+('SER-20261125-CECA13', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261124-CE2E33'), '2026-11-25 10:38:44', @uid, 'Penyerahan sisa obat'),
+('SER-20261124-AD9C09', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261124-E44CC0'), '2026-11-24 12:57:26', @uid, NULL),
+('SER-20261125-3B5CBE', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-11D39B'), '2026-11-25 11:06:53', @uid, NULL),
+('SER-20261125-776D56', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-6DE168'), '2026-11-25 12:50:15', @uid, NULL),
+('SER-20261125-B2C329', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261125-C0D1E9'), '2026-11-25 13:40:49', @uid, NULL),
+('SER-20261126-BE395C', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261126-605CF6'), '2026-11-26 11:11:03', @uid, NULL),
+('SER-20261128-226FC8', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261128-8EEC43'), '2026-11-28 09:12:21', @uid, NULL),
+('SER-20261128-8220F2', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261128-203A92'), '2026-11-28 13:54:17', @uid, NULL),
+('SER-20261129-471AF0', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261129-58B4B1'), '2026-11-29 09:04:21', @uid, 'Penyerahan sebagian, sisa obat menyusul'),
+('SER-20261129-9E352D', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261129-61C6A6'), '2026-11-29 13:29:31', @uid, NULL),
+('SER-20261130-7F58FC', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261130-63B9E2'), '2026-11-30 09:23:55', @uid, NULL),
+('SER-20261201-3C9921', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261201-0DC5A6'), '2026-12-01 09:09:09', @uid, NULL),
+('SER-20261201-ACD552', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261201-507979'), '2026-12-01 11:52:07', @uid, 'Penyerahan sebagian, sisa obat menyusul'),
+('SER-20261203-C45EBE', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261203-18F47E'), '2026-12-03 09:28:22', @uid, 'Penyerahan sebagian, sisa obat menyusul'),
+('SER-20261204-DD9BBD', (SELECT id FROM prescriptions WHERE prescription_number = 'RSP-20261204-553200'), '2026-12-04 12:09:50', @uid, NULL);
+INSERT INTO dispensing_items (dispensing_id, prescription_item_id, quantity_dispensed) VALUES
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261011-640AD7'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261011-03CE04' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261011-F24730'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261011-541EA3' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261011-9A405B'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261011-A31CEF' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261011-9A405B'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261011-A31CEF' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261012-9C7269'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261012-CFD663' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261012-7047C3'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261012-0943B4' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261012-7047C3'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261012-0943B4' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261013-7F0E4F'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261013-683690' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261013-04AD9E'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261013-935502' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261013-29773C'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261013-86F885' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261013-29773C'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261013-86F885' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261014-5BE6D2'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261014-DCB5BC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261014-75B463'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261014-AC4A86' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261015-B9B914'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261015-CC5412' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261015-1406F9'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261015-3AC141' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261015-1406F9'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261015-3AC141' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261017-A2B771'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261017-E85971' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261017-A2B771'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261017-E85971' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261018-6856C9'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261018-B3AFD4' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-021')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261021-D30162'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261021-DF7C3B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-021')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261023-6858BD'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261023-190106' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261023-6858BD'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261023-190106' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261023-6858BD'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261023-190106' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261104-627B55'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261104-259008' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261104-627B55'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261104-259008' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261105-506842'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261105-B11679' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261105-506842'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261105-B11679' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261105-88E0CF'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261105-71FBF1' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005')), 5.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261105-88E0CF'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261105-71FBF1' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-017')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261107-FC36CE'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261107-2C67D3' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005')), 5.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261107-FC36CE'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261107-2C67D3' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-017')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261107-BF9782'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261107-D95C24' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261107-BF9782'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261107-D95C24' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261108-114F44'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261108-9BA3EC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261108-114F44'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261108-9BA3EC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261108-5C8153'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261108-72E3AF' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-010')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261109-C86799'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261109-CF9B70' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261110-B3D697'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261110-8A2B7E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-43A31F'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-F00429' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-43A31F'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-F00429' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-C7F3E0'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-C3CED0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007')), 14.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-C7F3E0'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-C3CED0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-E3562D'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-347DD5' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-D9076E'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-E7C3C5' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-BCA694'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-57D9F8' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-0AF93D'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-A9D148' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261111-0AF93D'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-A9D148' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261112-9EEFBC'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-B11B09' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261112-EF1DAA'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-735824' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261112-EF1DAA'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-735824' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261112-8339DC'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-344340' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-022')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261112-8339DC'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-344340' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-023')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261113-D297A0'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-143C0F' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261113-60E88C'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-086CC0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007')), 14.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261113-60E88C'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-086CC0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261113-662B77'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-4D3505' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261113-662B77'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-4D3505' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261113-51D8F1'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-63EB51' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-016')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261113-51D8F1'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-63EB51' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001')), 6.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261114-5BB3F4'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261114-DC012D' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), 60.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261114-28A1BC'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261114-96C032' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261114-28A1BC'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261114-96C032' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261114-91609F'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261114-C1613B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261115-7CB0B5'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261115-26F968' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-009')), 6.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261116-425748'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261116-814C09' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-023')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261116-425748'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261116-814C09' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261117-545FA3'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261117-4745B2' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 5.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261118-FB05B7'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261117-4745B2' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 5.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261118-4C9D3E'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261118-2ACEDC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-009')), 3.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261119-45B54D'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261118-2ACEDC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-009')), 3.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261118-EADBBA'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261118-C498C9' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261118-EADBBA'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261118-C498C9' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261120-E1586A'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261120-7ADD55' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007')), 7.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261120-E1586A'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261120-7ADD55' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261123-081082'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-523EFB' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007')), 14.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261123-081082'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-523EFB' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261123-55B449'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-F9D87C' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261123-55B449'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-F9D87C' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-010')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261123-736CC6'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-22EEDC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261123-736CC6'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-22EEDC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261124-4C110D'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261124-CE2E33' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005')), 2.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261125-CECA13'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261124-CE2E33' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005')), 3.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261124-AD9C09'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261124-E44CC0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261124-AD9C09'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261124-E44CC0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261125-3B5CBE'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-11D39B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007')), 14.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261125-3B5CBE'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-11D39B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261125-776D56'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-6DE168' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261125-776D56'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-6DE168' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261125-776D56'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-6DE168' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261125-B2C329'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-C0D1E9' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-022')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261125-B2C329'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-C0D1E9' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-023')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261126-BE395C'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261126-605CF6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261126-BE395C'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261126-605CF6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261128-226FC8'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-8EEC43' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261128-226FC8'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-8EEC43' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261128-8220F2'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-203A92' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261128-8220F2'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-203A92' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261128-8220F2'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-203A92' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261129-471AF0'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261129-58B4B1' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261129-471AF0'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261129-58B4B1' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027')), 18.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261129-9E352D'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261129-61C6A6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005')), 5.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261130-7F58FC'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261130-63B9E2' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261130-7F58FC'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261130-63B9E2' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027')), 30.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261201-3C9921'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261201-0DC5A6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003')), 15.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261201-3C9921'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261201-0DC5A6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261201-ACD552'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261201-507979' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-016')), 1.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261201-ACD552'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261201-507979' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001')), 3.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261203-C45EBE'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261203-18F47E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001')), 5.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261203-C45EBE'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261203-18F47E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-010')), 10.00),
+((SELECT id FROM dispensings WHERE dispensing_number = 'SER-20261204-DD9BBD'), (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261204-553200' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005')), 5.00);
 
-INSERT INTO stock_movements (drug_id, movement_type, quantity, stock_before, stock_after, purchase_item_id, notes, created_by)
-SELECT pi.drug_id, 'IN', pi.quantity_received, d.stock_qty, d.stock_qty + pi.quantity_received, pi.id, 'Penerimaan SIM-RCV-002 (simulasi)', @uid
-FROM purchase_items pi
-INNER JOIN purchases p ON p.id = pi.purchase_id AND p.receipt_number = 'SIM-RCV-002'
-INNER JOIN drugs d ON d.id = pi.drug_id;
-
-UPDATE drugs d
-INNER JOIN purchase_items pi ON pi.drug_id = d.id
-INNER JOIN purchases p ON p.id = pi.purchase_id AND p.receipt_number = 'SIM-RCV-002'
-SET d.stock_qty = d.stock_qty + pi.quantity_received;
-
-INSERT INTO purchases (receipt_number, supplier_id, received_at, received_by, notes)
-SELECT 'SIM-RCV-003', s.id, DATE_SUB(NOW(), INTERVAL 10 DAY), @uid, 'Penerimaan simulasi'
-FROM suppliers s WHERE s.supplier_name = 'PT Prima Medis Indonesia (DEMO)';
-
-INSERT INTO purchase_items (purchase_id, drug_id, quantity_received, notes)
-SELECT p.id, d.id, v.q, 'Data simulasi'
-FROM (
-    SELECT 'OBT-004' AS c, 20 AS q
-    UNION ALL SELECT 'OBT-016' AS c, 30 AS q
-    UNION ALL SELECT 'OBT-020' AS c, 100 AS q
-    UNION ALL SELECT 'OBT-SIM1' AS c, 50 AS q
-    UNION ALL SELECT 'OBT-SIM2' AS c, 80 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN purchases p ON p.receipt_number = 'SIM-RCV-003';
-
-INSERT INTO stock_movements (drug_id, movement_type, quantity, stock_before, stock_after, purchase_item_id, notes, created_by)
-SELECT pi.drug_id, 'IN', pi.quantity_received, d.stock_qty, d.stock_qty + pi.quantity_received, pi.id, 'Penerimaan SIM-RCV-003 (simulasi)', @uid
-FROM purchase_items pi
-INNER JOIN purchases p ON p.id = pi.purchase_id AND p.receipt_number = 'SIM-RCV-003'
-INNER JOIN drugs d ON d.id = pi.drug_id;
-
-UPDATE drugs d
-INNER JOIN purchase_items pi ON pi.drug_id = d.id
-INNER JOIN purchases p ON p.id = pi.purchase_id AND p.receipt_number = 'SIM-RCV-003'
-SET d.stock_qty = d.stock_qty + pi.quantity_received;
-
--- 3. Pasien fiktif (tanpa NIK).
-INSERT IGNORE INTO patients (medical_record_no, nik, full_name, gender, birth_date, address, phone, is_active, created_by)
-SELECT v.mr, NULL, v.nm, v.g, v.bd, 'Alamat simulasi', NULL, 1, @uid
-FROM (
-    SELECT 'MR-SIM-001' AS mr, 'Siti Rahma' AS nm, 'P' AS g, '1990-04-12' AS bd
-    UNION ALL SELECT 'MR-SIM-002' AS mr, 'Budi Hartono' AS nm, 'L' AS g, '1978-09-03' AS bd
-    UNION ALL SELECT 'MR-SIM-003' AS mr, 'Ayu Lestari' AS nm, 'P' AS g, '2018-02-20' AS bd
-    UNION ALL SELECT 'MR-SIM-004' AS mr, 'Rudi Kurniawan' AS nm, 'L' AS g, '1965-11-30' AS bd
-    UNION ALL SELECT 'MR-SIM-005' AS mr, 'Maya Putri' AS nm, 'P' AS g, '1995-07-08' AS bd
-    UNION ALL SELECT 'MR-SIM-006' AS mr, 'Dewi Anggraini' AS nm, 'P' AS g, '1988-01-25' AS bd
-    UNION ALL SELECT 'MR-SIM-007' AS mr, 'Hendra Wijaya' AS nm, 'L' AS g, '1972-06-14' AS bd
-    UNION ALL SELECT 'MR-SIM-008' AS mr, 'Nadia Safitri' AS nm, 'P' AS g, '2015-10-05' AS bd
-) AS v;
-
--- 4. Kunjungan dari poliklinik.
-INSERT IGNORE INTO visits (visit_number, patient_id, polyclinic_id, doctor_id, visit_date, visit_notes, created_by)
-SELECT v.vn, pt.id, pl.id, dc.id, DATE_SUB(NOW(), INTERVAL v.da DAY), v.nt, @uid
-FROM (
-    SELECT 'VST-SIM-001' AS vn, 'MR-SIM-001' AS mr, 'POLI-UMU' AS pc, 'dr. Andi Pratama' AS dn, 9 AS da, 'Demam dan alergi ringan (data simulasi)' AS nt
-    UNION ALL SELECT 'VST-SIM-002' AS vn, 'MR-SIM-002' AS mr, 'POLI-INT' AS pc, 'dr. Dimas Saputra' AS dn, 8 AS da, 'Kontrol rutin (data simulasi)' AS nt
-    UNION ALL SELECT 'VST-SIM-003' AS vn, 'MR-SIM-003' AS mr, 'POLI-ANA' AS pc, 'dr. Budi Santoso' AS dn, 3 AS da, 'Diare ringan (data simulasi)' AS nt
-    UNION ALL SELECT 'VST-SIM-004' AS vn, 'MR-SIM-004' AS mr, 'POLI-UMU' AS pc, 'dr. Andi Pratama' AS dn, 2 AS da, 'Keluhan lambung (data simulasi)' AS nt
-    UNION ALL SELECT 'VST-SIM-005' AS vn, 'MR-SIM-005' AS mr, 'POLI-GIG' AS pc, 'drg. Citra Lestari' AS dn, 6 AS da, 'Sakit gigi (data simulasi)' AS nt
-    UNION ALL SELECT 'VST-SIM-006' AS vn, 'MR-SIM-006' AS mr, 'POLI-KAN' AS pc, 'dr. Eka Wulandari' AS dn, 5 AS da, 'Kontrol kehamilan (data simulasi)' AS nt
-) AS v
-INNER JOIN patients pt ON pt.medical_record_no = v.mr
-INNER JOIN polyclinics pl ON pl.polyclinic_code = v.pc
-INNER JOIN doctors dc ON dc.doctor_name = v.dn AND dc.polyclinic_id = pl.id;
-
--- 5. Resep dan rincian obat.
-INSERT INTO prescriptions (prescription_number, visit_id, prescription_date, status, notes, received_by, received_at)
-SELECT 'RX-SIM-001', vi.id, DATE_SUB(NOW(), INTERVAL 9 DAY), 'COMPLETED', NULL, @uid, DATE_SUB(NOW(), INTERVAL 9 DAY)
-FROM visits vi WHERE vi.visit_number = 'VST-SIM-001';
-
-INSERT INTO prescription_items (prescription_id, drug_id, dose, frequency, usage_instruction, quantity_prescribed)
-SELECT rx.id, d.id, v.ds, v.fr, v.us, v.q
-FROM (
-    SELECT 'OBT-001' AS c, '500 mg' AS ds, '3 x sehari' AS fr, 'Sesudah makan' AS us, 15 AS q
-    UNION ALL SELECT 'OBT-005' AS c, '10 mg' AS ds, '1 x sehari' AS fr, 'Malam hari' AS us, 5 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN prescriptions rx ON rx.prescription_number = 'RX-SIM-001';
-
-INSERT INTO prescriptions (prescription_number, visit_id, prescription_date, status, notes, received_by, received_at)
-SELECT 'RX-SIM-002', vi.id, DATE_SUB(NOW(), INTERVAL 8 DAY), 'PARTIALLY_DISPENSED', 'Stok disiapkan bertahap (simulasi)', @uid, DATE_SUB(NOW(), INTERVAL 8 DAY)
-FROM visits vi WHERE vi.visit_number = 'VST-SIM-002';
-
-INSERT INTO prescription_items (prescription_id, drug_id, dose, frequency, usage_instruction, quantity_prescribed)
-SELECT rx.id, d.id, v.ds, v.fr, v.us, v.q
-FROM (
-    SELECT 'OBT-012' AS c, '5 mg' AS ds, '1 x sehari' AS fr, 'Pagi hari' AS us, 30 AS q
-    UNION ALL SELECT 'OBT-014' AS c, '500 mg' AS ds, '2 x sehari' AS fr, 'Bersama makan' AS us, 60 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN prescriptions rx ON rx.prescription_number = 'RX-SIM-002';
-
-INSERT INTO prescriptions (prescription_number, visit_id, prescription_date, status, notes, received_by, received_at)
-SELECT 'RX-SIM-003', vi.id, DATE_SUB(NOW(), INTERVAL 3 DAY), 'PENDING', NULL, @uid, DATE_SUB(NOW(), INTERVAL 3 DAY)
-FROM visits vi WHERE vi.visit_number = 'VST-SIM-003';
-
-INSERT INTO prescription_items (prescription_id, drug_id, dose, frequency, usage_instruction, quantity_prescribed)
-SELECT rx.id, d.id, v.ds, v.fr, v.us, v.q
-FROM (
-    SELECT 'OBT-009' AS c, '1 sachet' AS ds, 'Setiap diare' AS fr, 'Larutkan dalam 200 ml air' AS us, 6 AS q
-    UNION ALL SELECT 'OBT-001' AS c, '1/2 tablet' AS ds, '3 x sehari' AS fr, 'Bila demam' AS us, 6 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN prescriptions rx ON rx.prescription_number = 'RX-SIM-003';
-
-INSERT INTO prescriptions (prescription_number, visit_id, prescription_date, status, notes, received_by, received_at)
-SELECT 'RX-SIM-004', vi.id, DATE_SUB(NOW(), INTERVAL 2 DAY), 'IN_PROCESS', NULL, @uid, DATE_SUB(NOW(), INTERVAL 2 DAY)
-FROM visits vi WHERE vi.visit_number = 'VST-SIM-004';
-
-INSERT INTO prescription_items (prescription_id, drug_id, dose, frequency, usage_instruction, quantity_prescribed)
-SELECT rx.id, d.id, v.ds, v.fr, v.us, v.q
-FROM (
-    SELECT 'OBT-007' AS c, '20 mg' AS ds, '1 x sehari' AS fr, 'Sebelum makan pagi' AS us, 14 AS q
-    UNION ALL SELECT 'OBT-008' AS c, '10 ml' AS ds, '3 x sehari' AS fr, 'Sebelum makan' AS us, 1 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN prescriptions rx ON rx.prescription_number = 'RX-SIM-004';
-
-INSERT INTO prescriptions (prescription_number, visit_id, prescription_date, status, notes, received_by, received_at)
-SELECT 'RX-SIM-005', vi.id, DATE_SUB(NOW(), INTERVAL 6 DAY), 'COMPLETED', NULL, @uid, DATE_SUB(NOW(), INTERVAL 6 DAY)
-FROM visits vi WHERE vi.visit_number = 'VST-SIM-005';
-
-INSERT INTO prescription_items (prescription_id, drug_id, dose, frequency, usage_instruction, quantity_prescribed)
-SELECT rx.id, d.id, v.ds, v.fr, v.us, v.q
-FROM (
-    SELECT 'OBT-003' AS c, '500 mg' AS ds, '3 x sehari' AS fr, 'Habiskan' AS us, 15 AS q
-    UNION ALL SELECT 'OBT-002' AS c, '200 mg' AS ds, '3 x sehari' AS fr, 'Sesudah makan, bila nyeri' AS us, 10 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN prescriptions rx ON rx.prescription_number = 'RX-SIM-005';
-
-INSERT INTO prescriptions (prescription_number, visit_id, prescription_date, status, notes, received_by, received_at)
-SELECT 'RX-SIM-006', vi.id, DATE_SUB(NOW(), INTERVAL 5 DAY), 'CANCELLED', 'Dibatalkan: pasien tidak jadi menebus (simulasi)', @uid, DATE_SUB(NOW(), INTERVAL 5 DAY)
-FROM visits vi WHERE vi.visit_number = 'VST-SIM-006';
-
-INSERT INTO prescription_items (prescription_id, drug_id, dose, frequency, usage_instruction, quantity_prescribed)
-SELECT rx.id, d.id, v.ds, v.fr, v.us, v.q
-FROM (
-    SELECT 'OBT-020' AS c, '1 mg' AS ds, '1 x sehari' AS fr, 'Sesudah makan' AS us, 30 AS q
-    UNION ALL SELECT 'OBT-011' AS c, '1 tablet' AS ds, '1 x sehari' AS fr, 'Sesudah makan' AS us, 30 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN prescriptions rx ON rx.prescription_number = 'RX-SIM-006';
-
--- 6. Penyerahan obat (dispensings, dispensing_items, mutasi OUT, stok berkurang).
-INSERT INTO dispensings (dispensing_number, prescription_id, dispensed_at, served_by, notes)
-SELECT 'DSP-SIM-001', rx.id, DATE_SUB(NOW(), INTERVAL 9 DAY), @uid, 'Penyerahan penuh (simulasi)'
-FROM prescriptions rx WHERE rx.prescription_number = 'RX-SIM-001';
-
-INSERT INTO dispensing_items (dispensing_id, prescription_item_id, quantity_dispensed)
-SELECT dsp.id, pi.id, v.q
-FROM (
-    SELECT 'OBT-001' AS c, 15 AS q
-    UNION ALL SELECT 'OBT-005' AS c, 5 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN dispensings dsp ON dsp.dispensing_number = 'DSP-SIM-001'
-INNER JOIN prescription_items pi ON pi.prescription_id = dsp.prescription_id AND pi.drug_id = d.id;
-
-INSERT INTO stock_movements (drug_id, movement_type, quantity, stock_before, stock_after, dispensing_item_id, notes, created_by)
-SELECT d.id, 'OUT', di.quantity_dispensed, d.stock_qty, d.stock_qty - di.quantity_dispensed, di.id, 'Penyerahan DSP-SIM-001 (simulasi)', @uid
-FROM dispensing_items di
-INNER JOIN dispensings dsp ON dsp.id = di.dispensing_id AND dsp.dispensing_number = 'DSP-SIM-001'
-INNER JOIN prescription_items pi ON pi.id = di.prescription_item_id
-INNER JOIN drugs d ON d.id = pi.drug_id;
-
-UPDATE drugs d
-INNER JOIN prescription_items pi ON pi.drug_id = d.id
-INNER JOIN dispensing_items di ON di.prescription_item_id = pi.id
-INNER JOIN dispensings dsp ON dsp.id = di.dispensing_id AND dsp.dispensing_number = 'DSP-SIM-001'
-SET d.stock_qty = d.stock_qty - di.quantity_dispensed;
-
-INSERT INTO dispensings (dispensing_number, prescription_id, dispensed_at, served_by, notes)
-SELECT 'DSP-SIM-002', rx.id, DATE_SUB(NOW(), INTERVAL 8 DAY), @uid, 'Penyerahan sebagian: amlodipine sisa 10 (simulasi)'
-FROM prescriptions rx WHERE rx.prescription_number = 'RX-SIM-002';
-
-INSERT INTO dispensing_items (dispensing_id, prescription_item_id, quantity_dispensed)
-SELECT dsp.id, pi.id, v.q
-FROM (
-    SELECT 'OBT-012' AS c, 20 AS q
-    UNION ALL SELECT 'OBT-014' AS c, 60 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN dispensings dsp ON dsp.dispensing_number = 'DSP-SIM-002'
-INNER JOIN prescription_items pi ON pi.prescription_id = dsp.prescription_id AND pi.drug_id = d.id;
-
-INSERT INTO stock_movements (drug_id, movement_type, quantity, stock_before, stock_after, dispensing_item_id, notes, created_by)
-SELECT d.id, 'OUT', di.quantity_dispensed, d.stock_qty, d.stock_qty - di.quantity_dispensed, di.id, 'Penyerahan DSP-SIM-002 (simulasi)', @uid
-FROM dispensing_items di
-INNER JOIN dispensings dsp ON dsp.id = di.dispensing_id AND dsp.dispensing_number = 'DSP-SIM-002'
-INNER JOIN prescription_items pi ON pi.id = di.prescription_item_id
-INNER JOIN drugs d ON d.id = pi.drug_id;
-
-UPDATE drugs d
-INNER JOIN prescription_items pi ON pi.drug_id = d.id
-INNER JOIN dispensing_items di ON di.prescription_item_id = pi.id
-INNER JOIN dispensings dsp ON dsp.id = di.dispensing_id AND dsp.dispensing_number = 'DSP-SIM-002'
-SET d.stock_qty = d.stock_qty - di.quantity_dispensed;
-
-INSERT INTO dispensings (dispensing_number, prescription_id, dispensed_at, served_by, notes)
-SELECT 'DSP-SIM-003', rx.id, DATE_SUB(NOW(), INTERVAL 6 DAY), @uid, 'Penyerahan penuh (simulasi)'
-FROM prescriptions rx WHERE rx.prescription_number = 'RX-SIM-005';
-
-INSERT INTO dispensing_items (dispensing_id, prescription_item_id, quantity_dispensed)
-SELECT dsp.id, pi.id, v.q
-FROM (
-    SELECT 'OBT-003' AS c, 15 AS q
-    UNION ALL SELECT 'OBT-002' AS c, 10 AS q
-) AS v
-INNER JOIN drugs d ON d.drug_code = v.c
-INNER JOIN dispensings dsp ON dsp.dispensing_number = 'DSP-SIM-003'
-INNER JOIN prescription_items pi ON pi.prescription_id = dsp.prescription_id AND pi.drug_id = d.id;
-
-INSERT INTO stock_movements (drug_id, movement_type, quantity, stock_before, stock_after, dispensing_item_id, notes, created_by)
-SELECT d.id, 'OUT', di.quantity_dispensed, d.stock_qty, d.stock_qty - di.quantity_dispensed, di.id, 'Penyerahan DSP-SIM-003 (simulasi)', @uid
-FROM dispensing_items di
-INNER JOIN dispensings dsp ON dsp.id = di.dispensing_id AND dsp.dispensing_number = 'DSP-SIM-003'
-INNER JOIN prescription_items pi ON pi.id = di.prescription_item_id
-INNER JOIN drugs d ON d.id = pi.drug_id;
-
-UPDATE drugs d
-INNER JOIN prescription_items pi ON pi.drug_id = d.id
-INNER JOIN dispensing_items di ON di.prescription_item_id = pi.id
-INNER JOIN dispensings dsp ON dsp.id = di.dispensing_id AND dsp.dispensing_number = 'DSP-SIM-003'
-SET d.stock_qty = d.stock_qty - di.quantity_dispensed;
+-- 7. Mutasi stok (urut waktu) dan stok akhir
+INSERT INTO stock_movements (drug_id, movement_type, quantity, stock_before, stock_after, purchase_item_id, dispensing_item_id, notes, created_by, created_at) VALUES
+((SELECT id FROM drugs WHERE drug_code = 'OBT-021'), 'IN', 60.00, 0.00, 60.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20251104-093003-F4F3' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-021')), NULL, 'Penerimaan TRM-20251104-093003-F4F3', @uid, '2025-11-04 09:30:03'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-022'), 'IN', 200.00, 0.00, 200.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20260113-093057-7ECB' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-022')), NULL, 'Penerimaan TRM-20260113-093057-7ECB', @uid, '2026-01-13 09:30:57'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-004'), 'IN', 15.00, 0.00, 15.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20260925-091117-2475' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-004')), NULL, 'Penerimaan TRM-20260925-091117-2475', @uid, '2026-09-25 09:11:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-008'), 'IN', 60.00, 0.00, 60.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20260925-091217-DE56' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008')), NULL, 'Penerimaan TRM-20260925-091217-DE56', @uid, '2026-09-25 09:12:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-010'), 'IN', 300.00, 0.00, 300.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20260925-091217-DE56' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-010')), NULL, 'Penerimaan TRM-20260925-091217-DE56', @uid, '2026-09-25 09:12:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20260925-091217-DE56' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020')), NULL, 'Penerimaan TRM-20260925-091217-DE56', @uid, '2026-09-25 09:12:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-013'), 'IN', 275.00, 0.00, 275.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20260925-091317-03EE' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013')), NULL, 'Penerimaan TRM-20260925-091317-03EE', @uid, '2026-09-25 09:13:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-002'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20260925-091417-881E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002')), NULL, 'Penerimaan TRM-20260925-091417-881E', @uid, '2026-09-25 09:14:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-026'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20260925-091417-881E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026')), NULL, 'Penerimaan TRM-20260925-091417-881E', @uid, '2026-09-25 09:14:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261002-094301-B14E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), NULL, 'Penerimaan TRM-20261002-094301-B14E', @uid, '2026-10-02 09:43:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'IN', 300.00, 0.00, 300.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261002-094301-B14E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), NULL, 'Penerimaan TRM-20261002-094301-B14E', @uid, '2026-10-02 09:43:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-015'), 'IN', 100.00, 0.00, 100.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261002-094301-B14E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015')), NULL, 'Penerimaan TRM-20261002-094301-B14E', @uid, '2026-10-02 09:43:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-016'), 'IN', 60.00, 0.00, 60.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261002-094401-E2F8' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-016')), NULL, 'Penerimaan TRM-20261002-094401-E2F8', @uid, '2026-10-02 09:44:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-023'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261002-094401-E2F8' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-023')), NULL, 'Penerimaan TRM-20261002-094401-E2F8', @uid, '2026-10-02 09:44:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 'IN', 300.00, 0.00, 300.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261002-094501-2B5F' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001')), NULL, 'Penerimaan TRM-20261002-094501-2B5F', @uid, '2026-10-02 09:45:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261002-094901-F9D0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007')), NULL, 'Penerimaan TRM-20261002-094901-F9D0', @uid, '2026-10-02 09:49:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261002-094901-F9D0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), NULL, 'Penerimaan TRM-20261002-094901-F9D0', @uid, '2026-10-02 09:49:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-003'), 'IN', 300.00, 0.00, 300.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093628-F684' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003')), NULL, 'Penerimaan TRM-20261009-093628-F684', @uid, '2026-10-09 09:36:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-009'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093728-4436' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-009')), NULL, 'Penerimaan TRM-20261009-093728-4436', @uid, '2026-10-09 09:37:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 'IN', 300.00, 0.00, 300.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093728-4436' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027')), NULL, 'Penerimaan TRM-20261009-093728-4436', @uid, '2026-10-09 09:37:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'IN', 150.00, 150.00, 300.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093828-BF05' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), NULL, 'Penerimaan TRM-20261009-093828-BF05', @uid, '2026-10-09 09:38:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'IN', 250.00, 300.00, 550.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093828-BF05' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), NULL, 'Penerimaan TRM-20261009-093828-BF05', @uid, '2026-10-09 09:38:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-024'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093828-BF05' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024')), NULL, 'Penerimaan TRM-20261009-093828-BF05', @uid, '2026-10-09 09:38:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-005'), 'IN', 150.00, 0.00, 150.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093928-8729' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005')), NULL, 'Penerimaan TRM-20261009-093928-8729', @uid, '2026-10-09 09:39:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-017'), 'IN', 60.00, 0.00, 60.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093928-8729' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-017')), NULL, 'Penerimaan TRM-20261009-093928-8729', @uid, '2026-10-09 09:39:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-025'), 'IN', 30.00, 0.00, 30.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261009-093928-8729' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-025')), NULL, 'Penerimaan TRM-20261009-093928-8729', @uid, '2026-10-09 09:39:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-013'), 'OUT', 60.00, 275.00, 215.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261011-640AD7' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261011-03CE04' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013'))), 'Penyerahan SER-20261011-640AD7', @uid, '2026-10-11 12:09:11'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 300.00, 270.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261011-F24730' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261011-541EA3' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261011-F24730', @uid, '2026-10-11 12:51:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 550.00, 490.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261011-9A405B' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261011-A31CEF' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261011-9A405B', @uid, '2026-10-11 13:39:31'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-015'), 'OUT', 30.00, 100.00, 70.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261011-9A405B' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261011-A31CEF' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015'))), 'Penyerahan SER-20261011-9A405B', @uid, '2026-10-11 13:39:31'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 270.00, 240.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261012-9C7269' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261012-CFD663' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261012-9C7269', @uid, '2026-10-12 13:08:13'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-024'), 'OUT', 30.00, 150.00, 120.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261012-7047C3' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261012-0943B4' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024'))), 'Penyerahan SER-20261012-7047C3', @uid, '2026-10-12 13:41:49'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 240.00, 210.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261012-7047C3' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261012-0943B4' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261012-7047C3', @uid, '2026-10-12 13:41:49'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 490.00, 430.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261013-7F0E4F' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261013-683690' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261013-7F0E4F', @uid, '2026-10-13 09:14:37'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-013'), 'OUT', 60.00, 215.00, 155.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261013-04AD9E' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261013-935502' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013'))), 'Penyerahan SER-20261013-04AD9E', @uid, '2026-10-13 09:46:30'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-024'), 'OUT', 30.00, 120.00, 90.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261013-29773C' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261013-86F885' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024'))), 'Penyerahan SER-20261013-29773C', @uid, '2026-10-13 10:37:56'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 210.00, 180.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261013-29773C' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261013-86F885' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261013-29773C', @uid, '2026-10-13 10:37:56'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 430.00, 370.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261014-5BE6D2' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261014-DCB5BC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261014-5BE6D2', @uid, '2026-10-14 11:38:19'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 370.00, 310.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261014-75B463' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261014-AC4A86' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261014-75B463', @uid, '2026-10-14 14:53:01'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 180.00, 150.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261015-B9B914' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261015-CC5412' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261015-B9B914', @uid, '2026-10-15 09:46:47'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 310.00, 250.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261015-1406F9' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261015-3AC141' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261015-1406F9', @uid, '2026-10-15 11:43:22'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-015'), 'OUT', 30.00, 70.00, 40.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261015-1406F9' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261015-3AC141' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015'))), 'Penyerahan SER-20261015-1406F9', @uid, '2026-10-15 11:43:22'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 'OUT', 10.00, 300.00, 290.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261017-A2B771' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261017-E85971' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001'))), 'Penyerahan SER-20261017-A2B771', @uid, '2026-10-17 10:03:15'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-003'), 'OUT', 15.00, 300.00, 285.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261017-A2B771' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261017-E85971' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003'))), 'Penyerahan SER-20261017-A2B771', @uid, '2026-10-17 10:03:15'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-021'), 'OUT', 10.00, 60.00, 50.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261018-6856C9' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261018-B3AFD4' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-021'))), 'Penyerahan SER-20261018-6856C9', @uid, '2026-10-18 09:12:57'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-021'), 'OUT', 10.00, 50.00, 40.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261021-D30162' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261021-DF7C3B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-021'))), 'Penyerahan SER-20261021-D30162', @uid, '2026-10-21 10:19:28'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 'IN', 100.00, 300.00, 400.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261023-090757-1271' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027')), NULL, 'Penerimaan TRM-20261023-090757-1271', @uid, '2026-10-23 09:07:57'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 'OUT', 30.00, 150.00, 120.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261023-6858BD' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261023-190106' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020'))), 'Penyerahan SER-20261023-6858BD', @uid, '2026-10-23 14:08:14'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 'OUT', 30.00, 400.00, 370.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261023-6858BD' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261023-190106' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027'))), 'Penyerahan SER-20261023-6858BD', @uid, '2026-10-23 14:08:14'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 30.00, 150.00, 120.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261023-6858BD' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261023-190106' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261023-6858BD', @uid, '2026-10-23 14:08:14'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'IN', 150.00, 150.00, 300.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261030-090456-E60B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012')), NULL, 'Penerimaan TRM-20261030-090456-E60B', @uid, '2026-10-30 09:04:56'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-015'), 'IN', 50.00, 40.00, 90.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261030-090456-E60B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015')), NULL, 'Penerimaan TRM-20261030-090456-E60B', @uid, '2026-10-30 09:04:56'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-024'), 'IN', 50.00, 90.00, 140.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261030-090456-E60B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024')), NULL, 'Penerimaan TRM-20261030-090456-E60B', @uid, '2026-10-30 09:04:56'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 'OUT', 30.00, 120.00, 90.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261104-627B55' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261104-259008' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020'))), 'Penyerahan SER-20261104-627B55', @uid, '2026-11-04 13:26:05'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 'OUT', 30.00, 370.00, 340.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261104-627B55' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261104-259008' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027'))), 'Penyerahan SER-20261104-627B55', @uid, '2026-11-04 13:26:05'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-003'), 'OUT', 15.00, 285.00, 270.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261105-506842' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261105-B11679' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003'))), 'Penyerahan SER-20261105-506842', @uid, '2026-11-05 13:46:47'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-002'), 'OUT', 10.00, 150.00, 140.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261105-506842' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261105-B11679' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002'))), 'Penyerahan SER-20261105-506842', @uid, '2026-11-05 13:46:47'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-005'), 'OUT', 5.00, 150.00, 145.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261105-88E0CF' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261105-71FBF1' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005'))), 'Penyerahan SER-20261105-88E0CF', @uid, '2026-11-05 14:27:57'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-017'), 'OUT', 1.00, 60.00, 59.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261105-88E0CF' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261105-71FBF1' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-017'))), 'Penyerahan SER-20261105-88E0CF', @uid, '2026-11-05 14:27:57'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'IN', 50.00, 120.00, 170.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261106-091310-577C' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011')), NULL, 'Penerimaan TRM-20261106-091310-577C', @uid, '2026-11-06 09:13:10'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 'IN', 100.00, 90.00, 190.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261106-091310-577C' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020')), NULL, 'Penerimaan TRM-20261106-091310-577C', @uid, '2026-11-06 09:13:10'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'IN', 250.00, 250.00, 500.00, (SELECT pi.id FROM purchase_items pi INNER JOIN purchases p ON p.id = pi.purchase_id WHERE p.receipt_number = 'TRM-20261106-091410-A496' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014')), NULL, 'Penerimaan TRM-20261106-091410-A496', @uid, '2026-11-06 09:14:10'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-005'), 'OUT', 5.00, 145.00, 140.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261107-FC36CE' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261107-2C67D3' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005'))), 'Penyerahan SER-20261107-FC36CE', @uid, '2026-11-07 11:34:32'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-017'), 'OUT', 1.00, 59.00, 58.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261107-FC36CE' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261107-2C67D3' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-017'))), 'Penyerahan SER-20261107-FC36CE', @uid, '2026-11-07 11:34:32'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-002'), 'OUT', 10.00, 140.00, 130.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261107-BF9782' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261107-D95C24' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002'))), 'Penyerahan SER-20261107-BF9782', @uid, '2026-11-07 13:30:11'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 10.00, 170.00, 160.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261107-BF9782' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261107-D95C24' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261107-BF9782', @uid, '2026-11-07 13:30:11'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 500.00, 440.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261108-114F44' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261108-9BA3EC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261108-114F44', @uid, '2026-11-08 12:01:15'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-015'), 'OUT', 30.00, 90.00, 60.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261108-114F44' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261108-9BA3EC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015'))), 'Penyerahan SER-20261108-114F44', @uid, '2026-11-08 12:01:15'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-010'), 'OUT', 10.00, 300.00, 290.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261108-5C8153' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261108-72E3AF' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-010'))), 'Penyerahan SER-20261108-5C8153', @uid, '2026-11-08 12:01:56'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 300.00, 270.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261109-C86799' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261109-CF9B70' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261109-C86799', @uid, '2026-11-09 13:00:03'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-013'), 'OUT', 60.00, 155.00, 95.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261110-B3D697' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261110-8A2B7E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013'))), 'Penyerahan SER-20261110-B3D697', @uid, '2026-11-10 12:01:36'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-024'), 'OUT', 30.00, 140.00, 110.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-43A31F' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-F00429' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024'))), 'Penyerahan SER-20261111-43A31F', @uid, '2026-11-11 09:54:58'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 270.00, 240.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-43A31F' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-F00429' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261111-43A31F', @uid, '2026-11-11 09:54:58'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 'OUT', 14.00, 150.00, 136.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-C7F3E0' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-C3CED0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007'))), 'Penyerahan SER-20261111-C7F3E0', @uid, '2026-11-11 10:29:58'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-008'), 'OUT', 1.00, 60.00, 59.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-C7F3E0' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-C3CED0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008'))), 'Penyerahan SER-20261111-C7F3E0', @uid, '2026-11-11 10:29:58'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 240.00, 210.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-E3562D' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-347DD5' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261111-E3562D', @uid, '2026-11-11 12:13:05'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-013'), 'OUT', 60.00, 95.00, 35.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-BCA694' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-57D9F8' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-013'))), 'Penyerahan SER-20261111-BCA694', @uid, '2026-11-11 13:19:35'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 440.00, 380.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-D9076E' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-E7C3C5' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261111-D9076E', @uid, '2026-11-11 13:26:27'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 'OUT', 10.00, 290.00, 280.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-0AF93D' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-A9D148' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001'))), 'Penyerahan SER-20261111-0AF93D', @uid, '2026-11-11 14:03:16'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-003'), 'OUT', 15.00, 270.00, 255.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261111-0AF93D' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261111-A9D148' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003'))), 'Penyerahan SER-20261111-0AF93D', @uid, '2026-11-11 14:03:16'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 380.00, 320.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261112-9EEFBC' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-B11B09' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261112-9EEFBC', @uid, '2026-11-12 09:28:20'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-024'), 'OUT', 30.00, 110.00, 80.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261112-EF1DAA' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-735824' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-024'))), 'Penyerahan SER-20261112-EF1DAA', @uid, '2026-11-12 09:51:08'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 210.00, 180.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261112-EF1DAA' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-735824' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261112-EF1DAA', @uid, '2026-11-12 09:51:08'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-022'), 'OUT', 15.00, 200.00, 185.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261112-8339DC' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-344340' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-022'))), 'Penyerahan SER-20261112-8339DC', @uid, '2026-11-12 10:53:31'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-023'), 'OUT', 15.00, 150.00, 135.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261112-8339DC' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261112-344340' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-023'))), 'Penyerahan SER-20261112-8339DC', @uid, '2026-11-12 10:53:31'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-012'), 'OUT', 30.00, 180.00, 150.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261113-D297A0' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-143C0F' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-012'))), 'Penyerahan SER-20261113-D297A0', @uid, '2026-11-13 10:22:11'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 'OUT', 14.00, 136.00, 122.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261113-60E88C' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-086CC0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007'))), 'Penyerahan SER-20261113-60E88C', @uid, '2026-11-13 13:14:12'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-008'), 'OUT', 1.00, 59.00, 58.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261113-60E88C' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-086CC0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008'))), 'Penyerahan SER-20261113-60E88C', @uid, '2026-11-13 13:14:12'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 320.00, 260.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261113-662B77' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-4D3505' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261113-662B77', @uid, '2026-11-13 14:17:14'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-015'), 'OUT', 30.00, 60.00, 30.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261113-662B77' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-4D3505' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-015'))), 'Penyerahan SER-20261113-662B77', @uid, '2026-11-13 14:17:14'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-016'), 'OUT', 1.00, 60.00, 59.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261113-51D8F1' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-63EB51' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-016'))), 'Penyerahan SER-20261113-51D8F1', @uid, '2026-11-13 14:20:09'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 'OUT', 6.00, 280.00, 274.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261113-51D8F1' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261113-63EB51' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001'))), 'Penyerahan SER-20261113-51D8F1', @uid, '2026-11-13 14:20:09'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-014'), 'OUT', 60.00, 260.00, 200.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261114-5BB3F4' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261114-DC012D' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-014'))), 'Penyerahan SER-20261114-5BB3F4', @uid, '2026-11-14 10:42:21'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-002'), 'OUT', 10.00, 130.00, 120.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261114-28A1BC' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261114-96C032' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002'))), 'Penyerahan SER-20261114-28A1BC', @uid, '2026-11-14 10:56:40'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 10.00, 160.00, 150.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261114-28A1BC' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261114-96C032' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261114-28A1BC', @uid, '2026-11-14 10:56:40'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 10.00, 150.00, 140.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261114-91609F' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261114-C1613B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261114-91609F', @uid, '2026-11-14 11:39:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-009'), 'OUT', 6.00, 150.00, 144.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261115-7CB0B5' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261115-26F968' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-009'))), 'Penyerahan SER-20261115-7CB0B5', @uid, '2026-11-15 09:27:46'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-023'), 'OUT', 15.00, 135.00, 120.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261116-425748' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261116-814C09' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-023'))), 'Penyerahan SER-20261116-425748', @uid, '2026-11-16 11:06:40'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 'OUT', 10.00, 274.00, 264.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261116-425748' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261116-814C09' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001'))), 'Penyerahan SER-20261116-425748', @uid, '2026-11-16 11:06:40'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 5.00, 140.00, 135.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261117-545FA3' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261117-4745B2' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261117-545FA3', @uid, '2026-11-17 12:56:53'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-009'), 'OUT', 3.00, 144.00, 141.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261118-4C9D3E' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261118-2ACEDC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-009'))), 'Penyerahan SER-20261118-4C9D3E', @uid, '2026-11-18 11:14:55'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 5.00, 135.00, 130.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261118-FB05B7' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261117-4745B2' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261118-FB05B7', @uid, '2026-11-18 12:57:18'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-002'), 'OUT', 10.00, 120.00, 110.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261118-EADBBA' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261118-C498C9' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002'))), 'Penyerahan SER-20261118-EADBBA', @uid, '2026-11-18 14:36:10'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 10.00, 130.00, 120.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261118-EADBBA' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261118-C498C9' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261118-EADBBA', @uid, '2026-11-18 14:36:10'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-009'), 'OUT', 3.00, 141.00, 138.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261119-45B54D' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261118-2ACEDC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-009'))), 'Penyerahan SER-20261119-45B54D', @uid, '2026-11-19 12:15:35'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 'OUT', 7.00, 122.00, 115.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261120-E1586A' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261120-7ADD55' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007'))), 'Penyerahan SER-20261120-E1586A', @uid, '2026-11-20 09:39:02'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-008'), 'OUT', 1.00, 58.00, 57.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261120-E1586A' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261120-7ADD55' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008'))), 'Penyerahan SER-20261120-E1586A', @uid, '2026-11-20 09:39:02'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 'OUT', 14.00, 115.00, 101.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261123-081082' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-523EFB' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007'))), 'Penyerahan SER-20261123-081082', @uid, '2026-11-23 11:20:35'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-008'), 'OUT', 1.00, 57.00, 56.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261123-081082' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-523EFB' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008'))), 'Penyerahan SER-20261123-081082', @uid, '2026-11-23 11:20:35'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 'OUT', 10.00, 264.00, 254.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261123-55B449' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-F9D87C' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001'))), 'Penyerahan SER-20261123-55B449', @uid, '2026-11-23 11:42:35'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-010'), 'OUT', 10.00, 290.00, 280.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261123-55B449' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-F9D87C' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-010'))), 'Penyerahan SER-20261123-55B449', @uid, '2026-11-23 11:42:35'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-026'), 'OUT', 10.00, 150.00, 140.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261123-736CC6' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-22EEDC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026'))), 'Penyerahan SER-20261123-736CC6', @uid, '2026-11-23 11:43:12'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-003'), 'OUT', 15.00, 255.00, 240.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261123-736CC6' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261123-22EEDC' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003'))), 'Penyerahan SER-20261123-736CC6', @uid, '2026-11-23 11:43:12'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-005'), 'OUT', 2.00, 140.00, 138.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261124-4C110D' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261124-CE2E33' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005'))), 'Penyerahan SER-20261124-4C110D', @uid, '2026-11-24 10:37:22'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-026'), 'OUT', 10.00, 140.00, 130.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261124-AD9C09' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261124-E44CC0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026'))), 'Penyerahan SER-20261124-AD9C09', @uid, '2026-11-24 12:57:26'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 'OUT', 10.00, 101.00, 91.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261124-AD9C09' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261124-E44CC0' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007'))), 'Penyerahan SER-20261124-AD9C09', @uid, '2026-11-24 12:57:26'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-005'), 'OUT', 3.00, 138.00, 135.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261125-CECA13' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261124-CE2E33' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005'))), 'Penyerahan SER-20261125-CECA13', @uid, '2026-11-25 10:38:44'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 'OUT', 14.00, 91.00, 77.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261125-3B5CBE' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-11D39B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007'))), 'Penyerahan SER-20261125-3B5CBE', @uid, '2026-11-25 11:06:53'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-008'), 'OUT', 1.00, 56.00, 55.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261125-3B5CBE' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-11D39B' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-008'))), 'Penyerahan SER-20261125-3B5CBE', @uid, '2026-11-25 11:06:53'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 'OUT', 30.00, 190.00, 160.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261125-776D56' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-6DE168' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020'))), 'Penyerahan SER-20261125-776D56', @uid, '2026-11-25 12:50:15'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 'OUT', 30.00, 340.00, 310.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261125-776D56' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-6DE168' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027'))), 'Penyerahan SER-20261125-776D56', @uid, '2026-11-25 12:50:15'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 30.00, 120.00, 90.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261125-776D56' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-6DE168' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261125-776D56', @uid, '2026-11-25 12:50:15'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-022'), 'OUT', 15.00, 185.00, 170.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261125-B2C329' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-C0D1E9' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-022'))), 'Penyerahan SER-20261125-B2C329', @uid, '2026-11-25 13:40:49'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-023'), 'OUT', 15.00, 120.00, 105.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261125-B2C329' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261125-C0D1E9' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-023'))), 'Penyerahan SER-20261125-B2C329', @uid, '2026-11-25 13:40:49'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-026'), 'OUT', 10.00, 130.00, 120.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261126-BE395C' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261126-605CF6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026'))), 'Penyerahan SER-20261126-BE395C', @uid, '2026-11-26 11:11:03'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-007'), 'OUT', 10.00, 77.00, 67.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261126-BE395C' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261126-605CF6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-007'))), 'Penyerahan SER-20261126-BE395C', @uid, '2026-11-26 11:11:03'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-026'), 'OUT', 10.00, 120.00, 110.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261128-226FC8' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-8EEC43' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-026'))), 'Penyerahan SER-20261128-226FC8', @uid, '2026-11-28 09:12:21'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-003'), 'OUT', 15.00, 240.00, 225.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261128-226FC8' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-8EEC43' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003'))), 'Penyerahan SER-20261128-226FC8', @uid, '2026-11-28 09:12:21'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 'OUT', 30.00, 160.00, 130.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261128-8220F2' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-203A92' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020'))), 'Penyerahan SER-20261128-8220F2', @uid, '2026-11-28 13:54:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 'OUT', 30.00, 310.00, 280.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261128-8220F2' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-203A92' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027'))), 'Penyerahan SER-20261128-8220F2', @uid, '2026-11-28 13:54:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-011'), 'OUT', 30.00, 90.00, 60.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261128-8220F2' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261128-203A92' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-011'))), 'Penyerahan SER-20261128-8220F2', @uid, '2026-11-28 13:54:17'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 'OUT', 30.00, 130.00, 100.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261129-471AF0' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261129-58B4B1' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020'))), 'Penyerahan SER-20261129-471AF0', @uid, '2026-11-29 09:04:21'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 'OUT', 18.00, 280.00, 262.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261129-471AF0' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261129-58B4B1' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027'))), 'Penyerahan SER-20261129-471AF0', @uid, '2026-11-29 09:04:21'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-005'), 'OUT', 5.00, 135.00, 130.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261129-9E352D' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261129-61C6A6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005'))), 'Penyerahan SER-20261129-9E352D', @uid, '2026-11-29 13:29:31'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-020'), 'OUT', 30.00, 100.00, 70.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261130-7F58FC' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261130-63B9E2' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-020'))), 'Penyerahan SER-20261130-7F58FC', @uid, '2026-11-30 09:23:55'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-027'), 'OUT', 30.00, 262.00, 232.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261130-7F58FC' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261130-63B9E2' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-027'))), 'Penyerahan SER-20261130-7F58FC', @uid, '2026-11-30 09:23:55'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-003'), 'OUT', 15.00, 225.00, 210.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261201-3C9921' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261201-0DC5A6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-003'))), 'Penyerahan SER-20261201-3C9921', @uid, '2026-12-01 09:09:09'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-002'), 'OUT', 10.00, 110.00, 100.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261201-3C9921' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261201-0DC5A6' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-002'))), 'Penyerahan SER-20261201-3C9921', @uid, '2026-12-01 09:09:09'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-016'), 'OUT', 1.00, 59.00, 58.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261201-ACD552' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261201-507979' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-016'))), 'Penyerahan SER-20261201-ACD552', @uid, '2026-12-01 11:52:07'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 'OUT', 3.00, 254.00, 251.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261201-ACD552' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261201-507979' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001'))), 'Penyerahan SER-20261201-ACD552', @uid, '2026-12-01 11:52:07'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-001'), 'OUT', 5.00, 251.00, 246.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261203-C45EBE' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261203-18F47E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-001'))), 'Penyerahan SER-20261203-C45EBE', @uid, '2026-12-03 09:28:22'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-010'), 'OUT', 10.00, 280.00, 270.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261203-C45EBE' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261203-18F47E' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-010'))), 'Penyerahan SER-20261203-C45EBE', @uid, '2026-12-03 09:28:22'),
+((SELECT id FROM drugs WHERE drug_code = 'OBT-005'), 'OUT', 5.00, 130.00, 125.00, NULL, (SELECT di.id FROM dispensing_items di INNER JOIN dispensings s ON s.id = di.dispensing_id WHERE s.dispensing_number = 'SER-20261204-DD9BBD' AND di.prescription_item_id = (SELECT pi.id FROM prescription_items pi INNER JOIN prescriptions p ON p.id = pi.prescription_id WHERE p.prescription_number = 'RSP-20261204-553200' AND pi.drug_id = (SELECT id FROM drugs WHERE drug_code = 'OBT-005'))), 'Penyerahan SER-20261204-DD9BBD', @uid, '2026-12-04 12:09:50');
+UPDATE drugs SET stock_qty = stock_qty + 246.00 WHERE drug_code = 'OBT-001';
+UPDATE drugs SET stock_qty = stock_qty + 100.00 WHERE drug_code = 'OBT-002';
+UPDATE drugs SET stock_qty = stock_qty + 210.00 WHERE drug_code = 'OBT-003';
+UPDATE drugs SET stock_qty = stock_qty + 15.00 WHERE drug_code = 'OBT-004';
+UPDATE drugs SET stock_qty = stock_qty + 125.00 WHERE drug_code = 'OBT-005';
+UPDATE drugs SET stock_qty = stock_qty + 67.00 WHERE drug_code = 'OBT-007';
+UPDATE drugs SET stock_qty = stock_qty + 55.00 WHERE drug_code = 'OBT-008';
+UPDATE drugs SET stock_qty = stock_qty + 138.00 WHERE drug_code = 'OBT-009';
+UPDATE drugs SET stock_qty = stock_qty + 270.00 WHERE drug_code = 'OBT-010';
+UPDATE drugs SET stock_qty = stock_qty + 60.00 WHERE drug_code = 'OBT-011';
+UPDATE drugs SET stock_qty = stock_qty + 150.00 WHERE drug_code = 'OBT-012';
+UPDATE drugs SET stock_qty = stock_qty + 35.00 WHERE drug_code = 'OBT-013';
+UPDATE drugs SET stock_qty = stock_qty + 200.00 WHERE drug_code = 'OBT-014';
+UPDATE drugs SET stock_qty = stock_qty + 30.00 WHERE drug_code = 'OBT-015';
+UPDATE drugs SET stock_qty = stock_qty + 58.00 WHERE drug_code = 'OBT-016';
+UPDATE drugs SET stock_qty = stock_qty + 58.00 WHERE drug_code = 'OBT-017';
+UPDATE drugs SET stock_qty = stock_qty + 70.00 WHERE drug_code = 'OBT-020';
+UPDATE drugs SET stock_qty = stock_qty + 40.00 WHERE drug_code = 'OBT-021';
+UPDATE drugs SET stock_qty = stock_qty + 170.00 WHERE drug_code = 'OBT-022';
+UPDATE drugs SET stock_qty = stock_qty + 105.00 WHERE drug_code = 'OBT-023';
+UPDATE drugs SET stock_qty = stock_qty + 80.00 WHERE drug_code = 'OBT-024';
+UPDATE drugs SET stock_qty = stock_qty + 30.00 WHERE drug_code = 'OBT-025';
+UPDATE drugs SET stock_qty = stock_qty + 110.00 WHERE drug_code = 'OBT-026';
+UPDATE drugs SET stock_qty = stock_qty + 232.00 WHERE drug_code = 'OBT-027';
 
 COMMIT;
 
--- Verifikasi setelah import (hasil yang diharapkan di kanan):
--- SELECT COUNT(*) FROM patients;            -- 8
--- SELECT COUNT(*) FROM visits;              -- 6
--- SELECT COUNT(*) FROM prescriptions;       -- 6
--- SELECT COUNT(*) FROM dispensings;         -- 3
--- SELECT COUNT(*) FROM stock_movements;     -- 16 IN + 6 OUT = 22
--- Konsistensi ledger (harus 0 baris): stok tidak sama dengan jumlah IN dikurangi OUT
+-- Verifikasi setelah import (jalankan di tab SQL phpMyAdmin):
+-- SELECT COUNT(*) FROM patients;
+-- SELECT status, COUNT(*) FROM prescriptions GROUP BY status;
+-- Konsistensi ledger, hasil yang diharapkan 0 baris:
 -- SELECT d.drug_code, d.stock_qty,
 --   COALESCE(SUM(CASE WHEN m.movement_type IN ('OPENING','IN','ADJUSTMENT_IN') THEN m.quantity
 --                     WHEN m.movement_type IN ('OUT','ADJUSTMENT_OUT') THEN -m.quantity END),0) AS ledger

@@ -17,7 +17,7 @@ Pengujian ini dilakukan setelah paket rilis dipasang pada XAMPP. Skenario transa
 
 ## A2. Kedaluwarsa saat penyerahan
 
-Skenario ini memakai obat uji dari `database/seed_simulasi.sql`: `OBT-SIM1` (sudah kedaluwarsa) dan `OBT-SIM2` (kedaluwarsa dalam 90 hari).
+Skenario ini memakai data dari `database/seed_simulasi.sql`: Cefixime `OBT-021` (sudah kedaluwarsa, stok tersisa) dan Salbutamol `OBT-022` (kedaluwarsa dalam 90 hari). Tanggal kedaluwarsa keduanya dihitung relatif terhadap tanggal impor.
 
 | ID | Skenario | Hasil yang diharapkan |
 |---|---|---|
