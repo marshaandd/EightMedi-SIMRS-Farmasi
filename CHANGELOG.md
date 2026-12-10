@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Memperbesar ukuran tulisan antarmuka agar nyaman dibaca petugas: tidak ada lagi teks di bawah 12px, sementara isi tabel, tombol, dan kolom isian berukuran 14px (sebelumnya banyak yang 9 sampai 11px).
 - Menolak penyerahan obat yang sudah kedaluwarsa (divalidasi di server, dalam transaksi yang sama) dan menampilkan peringatan pada detail resep. Obat yang kedaluwarsa dalam 90 hari diberi peringatan tetapi tetap dapat diserahkan.
 - Memperbaiki filter kedaluwarsa pada Laporan stok agar mencakup obat yang sudah kedaluwarsa.
 - Menambahkan kartu obat kedaluwarsa pada dashboard, penanda "Lewat"/"Segera" pada Laporan stok, dan label kedaluwarsa pada pilihan obat saat membuat resep.
