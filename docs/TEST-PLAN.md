@@ -27,6 +27,9 @@ Skenario ini memakai data dari `database/seed_simulasi.sql`: Cefixime `OBT-021` 
 | EXP-04 | Resep yang sama, hanya obat layak pakai diserahkan | Berhasil, status resep menjadi diserahkan sebagian, stok dan mutasi OUT benar |
 | EXP-05 | Obat dengan kedaluwarsa dalam 90 hari | Peringatan "hari lagi" tampil, penyerahan tetap diperbolehkan |
 | EXP-06 | Laporan stok, kondisi "Sudah atau akan kedaluwarsa ≤ 90 hari" | Obat yang sudah kedaluwarsa dan yang hampir kedaluwarsa tampil, obat aman tidak |
+| EXP-07 | Dashboard | Kartu "Obat kedaluwarsa" menampilkan jumlah obat aktif yang sudah lewat dan yang kedaluwarsa dalam 90 hari, sama dengan angka di Master data |
+| EXP-08 | Buat resep, buka daftar obat | Obat kedaluwarsa berlabel "KEDALUWARSA" dan yang hampir kedaluwarsa berlabel "segera kedaluwarsa" beserta tanggalnya |
+| EXP-09 | Laporan stok, kolom Kedaluwarsa | Penanda "Lewat" atau "Segera" tampil di layar, dan ekspor CSV tidak berubah |
 
 ## B. Keamanan autentikasi
 

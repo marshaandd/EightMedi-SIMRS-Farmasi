@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Menolak penyerahan obat yang sudah kedaluwarsa (divalidasi di server, dalam transaksi yang sama) dan menampilkan peringatan pada detail resep. Obat yang kedaluwarsa dalam 90 hari diberi peringatan tetapi tetap dapat diserahkan.
+- Memperbaiki filter kedaluwarsa pada Laporan stok agar mencakup obat yang sudah kedaluwarsa.
+- Menambahkan kartu obat kedaluwarsa pada dashboard, penanda "Lewat"/"Segera" pada Laporan stok, dan label kedaluwarsa pada pilihan obat saat membuat resep.
+- Menambahkan docs/AUDIT-AWAL.md, database/seed_simulasi.sql (data simulasi lokal), dan skenario uji EXP-01 sampai EXP-09.
+
 ## 1.2.0 — Security hardening and public repository preparation
 - Menambahkan pembatasan percobaan login berbasis database.
 - Menambahkan peran ADMIN/PETUGAS untuk pengelolaan akun; modul operasional tetap sama.

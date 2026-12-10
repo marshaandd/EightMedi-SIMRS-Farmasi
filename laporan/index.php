@@ -125,7 +125,7 @@ if ($jenis === 'stok') {
     if ($kondisi === 'aman') $where[] = 'd.stock_qty > d.minimum_stock';
     if ($kondisi === 'kedaluwarsa') $where[] = 'd.expiry_date IS NOT NULL AND d.expiry_date <= DATE_ADD(CURRENT_DATE, INTERVAL 90 DAY)';
     $sql = "SELECT d.drug_code AS kode, d.drug_name AS obat, COALESCE(c.category_name, 'Tanpa kategori') AS kategori,
-        d.stock_qty AS stok, d.unit AS satuan, d.minimum_stock AS minimum, d.unit_price AS harga, d.expiry_date AS kedaluwarsa,
+        d.stock_qty AS stok, d.unit AS satuan, d.minimum_stock AS minimum, d.unit_price AS harga, d.expiry_date AS kedaluwarsa, DATEDIFF(d.expiry_date, CURRENT_DATE) AS sisa_hari,
         CASE WHEN d.stock_qty <= 0 THEN 'Habis' WHEN d.stock_qty <= d.minimum_stock THEN 'Menipis' ELSE 'Aman' END AS kondisi
         FROM drugs d LEFT JOIN drug_categories c ON c.id = d.category_id
         WHERE " . implode(' AND ', $where) . ' ORDER BY (d.stock_qty <= d.minimum_stock) DESC, d.drug_name ASC';
@@ -342,6 +342,7 @@ $csvUrl = 'index.php?' . http_build_query($csvParams);
                     <?php foreach ($columns as $key => $label): $value = report_value($key, $row[$key] ?? null, $row); ?>
                         <td>
                         <?php if ($key === 'kondisi'): ?><span class="report-pill <?= $value === 'Aman' ? 'pill-good' : ($value === 'Habis' ? 'pill-empty' : 'pill-warn') ?>"><?= e($value) ?></span>
+                        <?php elseif ($key === 'kedaluwarsa' && isset($row['sisa_hari'])): $sisaHari = (int) $row['sisa_hari']; ?><?= e($value) ?><?php if ($sisaHari < 0): ?> <span class="report-pill pill-empty">Lewat</span><?php elseif ($sisaHari <= 90): ?> <span class="report-pill pill-warn">Segera</span><?php endif; ?>
                         <?php elseif ($key === 'status'): ?><span class="report-pill <?= ($row['status'] ?? '') === 'COMPLETED' ? 'pill-good' : ((($row['status'] ?? '') === 'CANCELLED') ? 'pill-empty' : 'pill-warn') ?>"><?= e($value) ?></span>
                         <?php elseif ($key === 'tipe'): ?><span class="report-movement <?= in_array(($row['tipe'] ?? ''), ['OPENING','IN','ADJUSTMENT_IN'], true) ? 'movement-in' : 'movement-out' ?>"><?= e($value) ?></span>
                         <?php elseif (in_array($key, ['obat','pasien','nomor'], true)): ?><strong class="report-primary-cell"><?= e($value) ?></strong>

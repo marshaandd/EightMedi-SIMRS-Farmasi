@@ -97,6 +97,17 @@ function rx_number(string $prefix): string
     return $prefix . '-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
 }
 
+function rx_expiry_note(?string $expiryDate): string
+{
+    if (!$expiryDate) return '';
+    $expiry = DateTimeImmutable::createFromFormat('!Y-m-d', $expiryDate);
+    if (!$expiry) return '';
+    $days = (int) (new DateTimeImmutable('today'))->diff($expiry)->format('%r%a');
+    if ($days < 0) return ' — KEDALUWARSA ' . $expiry->format('d/m/Y');
+    if ($days <= 90) return ' — segera kedaluwarsa ' . $expiry->format('d/m/Y');
+    return '';
+}
+
 function rx_status_label(string $status): string
 {
     return [

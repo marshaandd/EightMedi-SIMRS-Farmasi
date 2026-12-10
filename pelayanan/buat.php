@@ -20,7 +20,7 @@ $items = [['drug_id' => '', 'dose' => '', 'frequency' => '', 'usage_instruction'
 $patients = $pdo->query('SELECT id, medical_record_no, full_name FROM patients WHERE is_active = 1 ORDER BY full_name')->fetchAll();
 $polyclinics = $pdo->query('SELECT id, polyclinic_name FROM polyclinics WHERE is_active = 1 ORDER BY polyclinic_name')->fetchAll();
 $doctors = $pdo->query('SELECT d.id, d.doctor_name, d.polyclinic_id FROM doctors d JOIN polyclinics p ON p.id = d.polyclinic_id WHERE d.is_active = 1 AND p.is_active = 1 ORDER BY d.doctor_name')->fetchAll();
-$drugs = $pdo->query('SELECT id, drug_code, drug_name, strength, unit, stock_qty FROM drugs WHERE is_active = 1 ORDER BY drug_name')->fetchAll();
+$drugs = $pdo->query('SELECT id, drug_code, drug_name, strength, unit, stock_qty, expiry_date FROM drugs WHERE is_active = 1 ORDER BY drug_name')->fetchAll();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!csrf_is_valid($_POST['csrf_token'] ?? null)) {
@@ -186,7 +186,7 @@ $renderPresetOptions = static function (array $options, string $current, string 
 $drugOptions = '<option value="">Pilih obat</option>';
 foreach ($drugs as $drug) {
     $label = $drug['drug_name'] . ' · ' . $drug['drug_code'] . ' — stok ' . rx_qty($drug['stock_qty']) . ' ' . $drug['unit'];
-    if ($drug['strength']) $label .= ' (' . $drug['strength'] . ')';
+    if ($drug['strength']) $label .= ' (' . $drug['strength'] . ')'; $label .= rx_expiry_note($drug['expiry_date']);
     $drugOptions .= '<option value="' . (int) $drug['id'] . '">' . e($label) . '</option>';
 }
 
@@ -224,7 +224,7 @@ rx_render_start('Terima resep baru', 'Catat kunjungan dari poliklinik beserta it
                 <?php foreach ($items as $index => $item): ?>
                 <div class="rx-item-card" data-item-row>
                     <div class="rx-item-card-top"><strong>Obat <span data-row-number><?= $index + 1 ?></span></strong><button type="button" class="rx-remove-item" data-remove-item <?= count($items) === 1 ? 'disabled' : '' ?>>Hapus</button></div>
-                    <label class="field rx-item-drug"><span>Nama obat <b>*</b></span><select name="items[<?= $index ?>][drug_id]" required><option value="">Pilih obat</option><?php foreach ($drugs as $drug): $label = $drug['drug_name'] . ' · ' . $drug['drug_code'] . ' — stok ' . rx_qty($drug['stock_qty']) . ' ' . $drug['unit']; if ($drug['strength']) $label .= ' (' . $drug['strength'] . ')'; ?><option value="<?= (int) $drug['id'] ?>" <?= $item['drug_id'] === (string) $drug['id'] ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></label>
+                    <label class="field rx-item-drug"><span>Nama obat <b>*</b></span><select name="items[<?= $index ?>][drug_id]" required><option value="">Pilih obat</option><?php foreach ($drugs as $drug): $label = $drug['drug_name'] . ' · ' . $drug['drug_code'] . ' — stok ' . rx_qty($drug['stock_qty']) . ' ' . $drug['unit']; if ($drug['strength']) $label .= ' (' . $drug['strength'] . ')'; $label .= rx_expiry_note($drug['expiry_date']); ?><option value="<?= (int) $drug['id'] ?>" <?= $item['drug_id'] === (string) $drug['id'] ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></label>
                     <?php
                     $doseCustom = $item['dose'] !== '' && !in_array($item['dose'], $dosePresets, true);
                     $frequencyCustom = $item['frequency'] !== '' && !in_array($item['frequency'], $frequencyPresets, true);
